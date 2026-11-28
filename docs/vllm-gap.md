@@ -6,7 +6,7 @@ is, its numbers belong in the README with a link to the raw files, not here.
 
 | Area | PagedServe | vLLM | Expected impact |
 |---|---|---|---|
-| Decode attention | one v1 kernel: one block per (seq, head), scalar loads, no split-K | v1/v2 kernels with vectorized loads, warp-level reductions, split-K partitioning for long contexts | largest expected gap at long contexts and large batches |
+| Decode attention | v2 kernel (default): split-K over 512-token partitions when the grid under-fills the card, head_dim/8 threads per token with shuffle reductions, 16-byte loads; one block per (seq, q-head), so GQA heads re-read shared KV through L2. v1 kept as the control | v1/v2 kernels with the same ingredients, plus FlashInfer/FlashAttention decode backends | v2 is unvalidated on a GPU; remaining expected gap is GQA KV reuse within a block |
 | Prefill attention | gather + SDPA (cuda backend reuses it) | FlashAttention varlen | prefill-heavy workloads |
 | CUDA graphs | decode-only, bucketed, cuda backend only | decode graphs with broad coverage, piecewise compilation | CPU launch overhead at small batch |
 | Scheduler | chunked prefill and static/continuous arms; Python | chunked prefill, priority, multi-step scheduling, async output processing | CPU overhead per step |

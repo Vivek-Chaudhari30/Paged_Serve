@@ -19,9 +19,11 @@ from __future__ import annotations
 import torch
 
 __all__ = [
+    "V2_PARTITION_SIZE",
     "ReferenceOps",
     "copy_blocks",
     "paged_attention_v1",
+    "paged_attention_v2",
     "reshape_and_cache",
     "swap_blocks",
 ]
@@ -90,6 +92,92 @@ def paged_attention_v1(
     return out.reshape(num_seqs, num_heads, head_dim).to(query.dtype)
 
 
+# Must match kV2PartitionSize in csrc/paged_attention.cu.
+V2_PARTITION_SIZE = 512
+
+
+def paged_attention_v2(
+    query: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    block_tables: torch.Tensor,
+    seq_lens: torch.Tensor,
+    scale: float,
+    *,
+    partition_size: int = V2_PARTITION_SIZE,
+) -> torch.Tensor:
+    """``paged_attention_v1``'s contract, computed the way the v2 kernel computes it.
+
+    The context is cut into ``partition_size``-token partitions. Each gets an
+    exact softmax of its own -- max, exponentials, sum, normalised output -- and
+    the partials are merged by their share of the global softmax mass::
+
+        M   = max_p m_p                     (over partitions holding tokens)
+        w_p = l_p * exp(m_p - M)
+        out = sum_p w_p * o_p / sum_p w_p
+
+    This is the merge kernel's arithmetic. Every partition is treated as its
+    own split, the case that exercises the merge hardest; the kernel's in-block
+    path (one block walking several partitions with an online rescale) is the
+    same algebra applied incrementally. A small ``partition_size`` lets a CPU
+    test cover many partitions with short sequences.
+
+    Same arguments and return as ``paged_attention_v1``.
+    """
+    if partition_size <= 0:
+        raise ValueError(f"partition_size must be positive, got {partition_size}")
+    num_seqs, num_heads, head_dim = query.shape
+    block_size, num_kv_heads = key_cache.shape[1], key_cache.shape[2]
+    group = num_heads // num_kv_heads
+    device = query.device
+    max_context = block_tables.shape[1] * block_size
+    num_parts = max(1, -(-max_context // partition_size))
+    padded = num_parts * partition_size
+
+    q = query.float().reshape(num_seqs, num_kv_heads, group, head_dim) * scale
+    # Dense [n, L, kv_heads, dim] view of every table slot, then padded out to
+    # whole partitions. Slots at or past seq_len are masked, never trusted.
+    k = key_cache[block_tables].float().reshape(num_seqs, max_context, num_kv_heads, head_dim)
+    v = value_cache[block_tables].float().reshape(num_seqs, max_context, num_kv_heads, head_dim)
+    lens = seq_lens.to(device=device, dtype=torch.long).clamp(max=max_context).view(num_seqs, 1)
+    valid = torch.arange(padded, device=device).view(1, padded) < lens  # [n, padded]
+    pad = padded - max_context
+    k = torch.nn.functional.pad(k, (0, 0, 0, 0, 0, pad))
+    v = torch.nn.functional.pad(v, (0, 0, 0, 0, 0, pad))
+    k = k.masked_fill(~valid.view(num_seqs, padded, 1, 1), 0.0)
+    v = v.masked_fill(~valid.view(num_seqs, padded, 1, 1), 0.0)
+
+    scores = torch.einsum("nhgd,nthd->nhgt", q, k)
+    scores = scores.masked_fill(~valid.view(num_seqs, 1, 1, padded), float("-inf"))
+    scores = scores.view(num_seqs, num_kv_heads, group, num_parts, partition_size)
+    part_valid = valid.view(num_seqs, 1, 1, num_parts, partition_size)
+
+    part_max = scores.amax(dim=-1)  # -inf for an empty partition
+    shift = torch.where(torch.isinf(part_max), torch.zeros_like(part_max), part_max)
+    probs = torch.exp(scores - shift.unsqueeze(-1)).masked_fill(~part_valid, 0.0)
+    part_sum = probs.sum(dim=-1)  # [n, h, g, P]
+    v_parts = v.view(num_seqs, num_parts, partition_size, num_kv_heads, head_dim)
+    part_acc = torch.einsum("nhgpt,npthd->nhgpd", probs, v_parts)
+    part_out = part_acc / part_sum.clamp_min(torch.finfo(torch.float32).tiny).unsqueeze(-1)
+
+    has_tokens = part_sum > 0
+    global_max = torch.where(has_tokens, part_max, torch.full_like(part_max, float("-inf"))).amax(
+        dim=-1, keepdim=True
+    )
+    global_shift = torch.where(torch.isinf(global_max), torch.zeros_like(global_max), global_max)
+    weight = torch.where(
+        has_tokens, part_sum * torch.exp(part_max - global_shift), torch.zeros_like(part_sum)
+    )
+    denom = weight.sum(dim=-1)
+    numer = (weight.unsqueeze(-1) * part_out).sum(dim=-2)
+    out = torch.where(
+        denom.unsqueeze(-1) > 0,
+        numer / denom.clamp_min(torch.finfo(torch.float32).tiny).unsqueeze(-1),
+        torch.zeros_like(numer),
+    )
+    return out.reshape(num_seqs, num_heads, head_dim).to(query.dtype)
+
+
 def reshape_and_cache(
     key: torch.Tensor,
     value: torch.Tensor,
@@ -131,6 +219,7 @@ class ReferenceOps:
     """Drop-in for the ``pagedserve._C`` module, for tests and CPU runs."""
 
     paged_attention_v1 = staticmethod(paged_attention_v1)
+    paged_attention_v2 = staticmethod(paged_attention_v2)
     reshape_and_cache = staticmethod(reshape_and_cache)
     copy_blocks = staticmethod(copy_blocks)
     swap_blocks = staticmethod(swap_blocks)

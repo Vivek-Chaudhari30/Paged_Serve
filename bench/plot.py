@@ -40,7 +40,7 @@ ARM_ORDER: list[str] = [
 ]
 
 # The kernel sweep: each arm adds one thing to the one before it.
-KERNEL_ARMS: list[str] = ["ps-gather", "ps-cuda", "ps-cuda-graphs"]
+KERNEL_ARMS: list[str] = ["ps-gather", "ps-cuda-v1", "ps-cuda", "ps-cuda-graphs"]
 # The same client against two servers (bench/http_backend.py).
 HTTP_ARMS: list[str] = ["ps-http", "vllm-http"]
 
@@ -51,6 +51,7 @@ _ARM_COLORS: dict[str, str] = {
     "ps-paged": "#d62728",
     "ps-continuous": "#9467bd",
     "ps-gather": "#7f7f7f",
+    "ps-cuda-v1": "#8c564b",
     "ps-cuda": "#e377c2",
     "ps-cuda-graphs": "#bcbd22",
     "ps-http": "#9467bd",
@@ -64,8 +65,9 @@ _ARM_LABELS: dict[str, str] = {
     "ps-paged": "PS paged",
     "ps-continuous": "PS continuous",
     "ps-gather": "PS gather (Python read path)",
-    "ps-cuda": "PS CUDA kernel",
-    "ps-cuda-graphs": "PS CUDA kernel + graphs",
+    "ps-cuda-v1": "PS CUDA kernel v1",
+    "ps-cuda": "PS CUDA kernel v2",
+    "ps-cuda-graphs": "PS CUDA kernel v2 + graphs",
     "ps-http": "PagedServe over HTTP",
     "vllm-http": "vLLM over HTTP",
 }

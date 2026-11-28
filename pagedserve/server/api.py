@@ -329,6 +329,8 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
             )
         prompt_ids = list(tokenizer(prompts[0]).input_ids)
         sampling = body.to_sampling_params(_eos_ids(engine))
+        if (refusal := _refuse_unfit(engine, prompt_ids, sampling)) is not None:
+            return refusal
         stops = body.stop_strings()
         response_id = make_id("cmpl")
 
@@ -370,6 +372,8 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
     async def chat_completions(body: ChatCompletionRequest, request: Request):
         prompt_ids = _apply_chat_template(tokenizer, body.messages)
         sampling = body.to_sampling_params(_eos_ids(engine))
+        if (refusal := _refuse_unfit(engine, prompt_ids, sampling)) is not None:
+            return refusal
         stops = body.stop_strings()
         response_id = make_id("chatcmpl")
 
@@ -418,6 +422,20 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
         )
 
     return app
+
+
+def _refuse_unfit(engine: LLMEngine, prompt_ids: list[int], sampling) -> JSONResponse | None:
+    """A 400 for a request that cannot fit ``max_seq_len``, before anything streams.
+
+    Checked in the route rather than left to ``add_request``: a streaming
+    response has already sent its 200 by the time the engine sees the request,
+    so the refusal has to happen while a status code can still say so.
+    """
+    try:
+        engine.check_fits(len(prompt_ids), sampling.max_tokens)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content=ErrorResponse.make(str(exc)).model_dump())
+    return None
 
 
 def _eos_ids(engine: LLMEngine) -> tuple[int, ...]:

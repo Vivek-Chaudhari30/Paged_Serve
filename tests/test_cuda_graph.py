@@ -50,3 +50,44 @@ def test_build_decode_inputs_rejects_overflow():
     seqs = [_decoding(manager, i, 3) for i in range(3)]
     with pytest.raises(ValueError):
         build_decode_inputs(seqs, manager, bucket=2, max_blocks=4)
+
+
+def _runner_with_fake_graphs(max_seq_len: int, block_size: int):
+    from pagedserve.worker.cuda_graph import DecodeGraphRunner
+
+    runner = DecodeGraphRunner(
+        model=None,
+        backend=None,
+        max_batch_size=4,
+        max_seq_len=max_seq_len,
+        block_size=block_size,
+        device=torch.device("cpu"),
+    )
+    # Stand-ins for captured graphs: can_run only asks whether any exist.
+    runner._graphs = {b: (None, None) for b in runner.batch_sizes}
+    return runner
+
+
+def test_can_run_sends_a_too_wide_table_to_the_eager_path():
+    """An unexpected shape costs one eager step, never an exception for the whole batch.
+
+    The A6000 shakedown: a sequence past max_seq_len reached build_decode_inputs,
+    which raised, and every request in flight failed with it.
+    """
+    manager = BlockManager(64, 4, watermark=0.0)
+    runner = _runner_with_fake_graphs(max_seq_len=12, block_size=4)  # 3 blocks
+    fits = _decoding(manager, 0, 5)  # 6 tokens -> 2 blocks
+    assert runner.can_run([fits], manager)
+    too_wide = _decoding(manager, 1, 14)  # 15 tokens -> 4 blocks
+    assert not runner.can_run([fits, too_wide], manager)
+
+
+def test_can_run_rejects_prefills_and_oversized_batches():
+    manager = BlockManager(64, 4, watermark=0.0)
+    runner = _runner_with_fake_graphs(max_seq_len=64, block_size=4)
+    decodes = [_decoding(manager, i, 3) for i in range(5)]
+    assert runner.can_run(decodes[:4], manager)
+    assert not runner.can_run(decodes, manager)  # 5 > largest bucket
+    prefill = Sequence(seq_id=99, prompt_token_ids=[1, 2, 3], max_tokens=4)
+    manager.allocate(99, 3)
+    assert not runner.can_run([prefill], manager)

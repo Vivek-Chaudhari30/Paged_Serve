@@ -227,6 +227,9 @@ class StaticEngineBackend:
     async def __call__(self, request: PromptRequest) -> AsyncIterator[str]:
         if request.prompt_token_ids is None:
             raise ValueError("the static engine backend needs pre-tokenized prompts")
+        # Refused here, alone. Inside the batch, generate() would reject the
+        # whole batch for one oversized member and fail every request in it.
+        self.engine.check_fits(len(request.prompt_token_ids), request.max_tokens)
         self._ensure_started()
         queue: asyncio.Queue = asyncio.Queue()
         await self._incoming.put((request, queue))

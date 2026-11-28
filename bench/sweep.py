@@ -11,7 +11,7 @@ Sweeps:
 - ``block-size``      — block sizes 1..128 on the continuous arm
 - ``preemption``      — recompute vs swap across prompt lengths, under a starved cache
 - ``prefix``          — shared-prefix fraction 0..0.9, cache off vs on
-- ``kernel``          — gather vs the CUDA kernel vs the kernel plus CUDA graphs
+- ``kernel``          — gather vs CUDA kernel v1 vs v2 vs v2 plus CUDA graphs
 - ``chunked-prefill`` — chunking off vs on at several token budgets, long prompts mixed in
 - ``http``            — any OpenAI-compatible server over HTTP (PagedServe or vLLM)
 
@@ -43,9 +43,19 @@ PREFIX_FRACTIONS = (0.0, 0.25, 0.5, 0.75, 0.9)
 PREFIX_WORDS = 400
 # Recompute costs a prefill and swap costs two PCIe copies; both grow with the
 # sequence, at different rates. The crossover is a function of prompt length,
-# so prompt length is the axis. 1536 + max_tokens stays inside max_seq_len 2048.
-PREEMPTION_PROMPT_WORDS = (128, 256, 512, 1024, 1536)
+# so prompt length is the axis. 1408 + PREEMPTION_MAX_TOKENS stays inside
+# max_seq_len 2048 (synthetic prompts tokenize to exactly one token per word).
+PREEMPTION_PROMPT_WORDS = (128, 256, 512, 1024, 1408)
 PREEMPTION_CONCURRENCY = 16
+# Preemption happens when *running* sequences grow past the cache, and
+# admission control only lets in what the prompts fit. With 128 output tokens
+# against a 1536-token prompt, growth was too small to matter: the A6000
+# shakedown saw 15 preemptions in ~4000 steps, and swap and recompute agreed to
+# three significant figures because neither ran. A long generation is what
+# makes the growth, and so the eviction, real.
+PREEMPTION_MAX_TOKENS = 512
+# Fewer requests than the other sweeps: every one decodes 512 tokens.
+PREEMPTION_NUM_REQUESTS = 128
 DEFAULT_BLOCK_SIZE = 16
 # Per-step token budgets for chunked prefill. The off arm keeps the engine's
 # default budget: it is the configuration being improved on, not a fourth knob.
@@ -116,9 +126,10 @@ def _expand(
         for b in BLOCK_SIZES:
             yield Run(f"block{b}", "ps-continuous", ("--block-size", str(b), "--concurrency", "16"))
     elif sweep == "preemption":
+        del max_tokens  # this sweep fixes its own; see PREEMPTION_MAX_TOKENS
         for words in PREEMPTION_PROMPT_WORDS:
             cache = starved_cache_flags(
-                words, max_tokens=max_tokens, concurrency=PREEMPTION_CONCURRENCY
+                words, max_tokens=PREEMPTION_MAX_TOKENS, concurrency=PREEMPTION_CONCURRENCY
             )
             for policy in ("recompute", "swap"):
                 yield Run(
@@ -131,6 +142,10 @@ def _expand(
                         str(words),
                         "--concurrency",
                         str(PREEMPTION_CONCURRENCY),
+                        "--max-tokens",
+                        str(PREEMPTION_MAX_TOKENS),
+                        "--num-requests",
+                        str(PREEMPTION_NUM_REQUESTS),
                         *cache,
                     ),
                 )
@@ -150,17 +165,49 @@ def _expand(
                 tag = "on" if cache else "off"
                 yield Run(f"prefix{int(fraction * 100)}_{tag}", "ps-continuous", tuple(flags))
     elif sweep == "kernel":
-        # Each arm adds one thing to the one before it: the kernel replaces the
-        # gather copy, then graphs remove the launch overhead around it.
+        # Each arm adds one thing to the one before it: the v1 kernel replaces
+        # the gather copy, v2 replaces v1's serial token walk, then graphs
+        # remove the launch overhead around it.
         for c in concurrency:
             yield Run(
                 f"gather_c{c}", "ps-gather", ("--attn-backend", "gather", "--concurrency", str(c))
             )
-            yield Run(f"cuda_c{c}", "ps-cuda", ("--attn-backend", "cuda", "--concurrency", str(c)))
+            yield Run(
+                f"cuda_v1_c{c}",
+                "ps-cuda-v1",
+                (
+                    "--attn-backend",
+                    "cuda",
+                    "--paged-attention-kernel",
+                    "v1",
+                    "--concurrency",
+                    str(c),
+                ),
+            )
+            yield Run(
+                f"cuda_c{c}",
+                "ps-cuda",
+                (
+                    "--attn-backend",
+                    "cuda",
+                    "--paged-attention-kernel",
+                    "v2",
+                    "--concurrency",
+                    str(c),
+                ),
+            )
             yield Run(
                 f"cuda_graphs_c{c}",
                 "ps-cuda-graphs",
-                ("--attn-backend", "cuda", "--enable-cuda-graphs", "--concurrency", str(c)),
+                (
+                    "--attn-backend",
+                    "cuda",
+                    "--paged-attention-kernel",
+                    "v2",
+                    "--enable-cuda-graphs",
+                    "--concurrency",
+                    str(c),
+                ),
             )
     elif sweep == "chunked-prefill":
         mix = (

@@ -91,7 +91,10 @@ run_cmd() {
 # allocation is already spent.
 MODEL="${MODEL:-Qwen/Qwen2.5-0.5B-Instruct}"
 CONCURRENCIES="${CONCURRENCIES:-1 2 4 8 16 32 64}"
-RATES="${RATES:-2 4 8 16}"
+# Spaced to resolve the saturation knee: the A6000 shakedown went from a
+# ~60 ms TTFT p50 at 4 req/s to 13 s at 8, and a curve with nothing between
+# those two points cannot say where the knee is.
+RATES="${RATES:-1 2 4 6 8 12 16}"
 NUM_REQUESTS="${NUM_REQUESTS:-256}"
 MAX_TOKENS="${MAX_TOKENS:-128}"
 WARMUP_REQUESTS="${WARMUP_REQUESTS:-32}"
@@ -116,6 +119,10 @@ HTTP_PORT="${HTTP_PORT:-8011}"
 HTTP_DTYPE="${HTTP_DTYPE:-bfloat16}"
 HTTP_MAX_SEQ_LEN="${HTTP_MAX_SEQ_LEN:-2048}"
 HTTP_MAX_NUM_SEQS="${HTTP_MAX_NUM_SEQS:-32}"
+# PagedServe's server against vLLM is best configuration against best
+# configuration: vLLM captures CUDA graphs by default, so PagedServe does too.
+# Set PS_SERVER_EXTRA= (empty) for the eager server.
+PS_SERVER_EXTRA="${PS_SERVER_EXTRA---enable-cuda-graphs}"
 # vLLM lives in its own virtualenv: it pins its own torch, and installing it
 # into this one would replace the torch the CUDA extension was built against.
 # Point VLLM_PYTHON at an existing one, or set INSTALL_VLLM=1 to build
@@ -129,6 +136,10 @@ VLLM_VERSION="${VLLM_VERSION:-}"
 # start, adjust this rather than the comparison.
 VLLM_EXTRA_ARGS="${VLLM_EXTRA_ARGS:---no-enable-prefix-caching}"
 PREFIX_WORDS="${PREFIX_WORDS:-400}"
+# Below saturation on purpose. Past the knee TTFT is queueing delay, and a
+# prefix cache that saves prefill time cannot move it: the shakedown ran at 8
+# req/s, hit 97% of lookups, and showed no TTFT change at all.
+PREFIX_RATE="${PREFIX_RATE:-4}"
 PREFIX_FRACTIONS="${PREFIX_FRACTIONS:-0.0 0.25 0.5 0.75 0.9}"
 # Fixed by default. profile_num_blocks measures activation memory as zero, so
 # its estimate is optimistic (AGENTS.md section 7, known gap), and on a shared
@@ -204,6 +215,9 @@ if [ "${GPU_PRESENT}" = "true" ] &&
 else
     echo "WARNING: could not pin clocks; run-to-run spread will be wider."
 fi
+# Read by bench/loadgen.py into every result file's environment block, so the
+# fact travels with each JSON rather than only with run_notes.txt.
+export PAGEDSERVE_CLOCKS_PINNED="${CLOCKS_PINNED}"
 
 echo "==> install"
 # pyproject requires 3.11. A cluster's or a conda base's default python is often
@@ -277,8 +291,16 @@ run_cmd mkdir -p "${RESULT_DIR}"
     echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES}"
     echo "gpu_shared_at_start=${GPU_SHARED}"
     echo "git_commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
-    echo "git_dirty=$([ -n "$(git status --porcelain 2>/dev/null)" ] && echo true || echo false)"
+    # Tracked files only: results/ is untracked by construction while a run
+    # is writing it, and counting it made every run report itself dirty.
+    echo "git_dirty=$([ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] && echo true || echo false)"
+    echo "ps_server_extra=${PS_SERVER_EXTRA}"
+    echo "prefix_rate=${PREFIX_RATE}"
 } > "${RESULT_DIR}/run_notes.txt"
+if [ "${DRY_RUN}" != "1" ] && [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    echo "WARNING: uncommitted changes to tracked files. These results come from code that"
+    echo "         exists in no commit; commit first if they are meant to be quoted."
+fi
 
 # Background processes this job owns: a sampler of the card, and the http
 # section's server. Killed on every exit path, so an abort or a Ctrl-C cannot
@@ -400,7 +422,7 @@ if has_section prefix; then
                 # burst reports a 0% hit rate and that is correct behaviour, not
                 # a broken cache.
                 run_cmd "${LOADGEN[@]}" --backend pagedserve ${CACHE_FLAGS[@]+"${CACHE_FLAGS[@]}"} \
-                    --mode poisson --rate 8 --seed "${run}" \
+                    --mode poisson --rate "${PREFIX_RATE}" --seed "${run}" \
                     --shared-prefix-words "${PREFIX_WORDS}" \
                     --shared-prefix-fraction "${frac}" \
                     "${COMMON[@]}" \
@@ -433,7 +455,10 @@ if has_section microbench; then
     # effective bandwidth it reports, against the card's peak, is what the K6
     # optimisations are measured against.
     echo "==> kernel microbenchmark"
+    # PEAK_GBPS is the card's spec-sheet memory bandwidth, supplied by whoever
+    # runs this (it is drawn as a reference line, not measured). Unset: no line.
     run_cmd python -m bench.kernel_bench --model "${MODEL}" --dtype float16 \
+        ${PEAK_GBPS:+--peak-gbps "${PEAK_GBPS}"} \
         --output "${RESULT_DIR}/kernel/microbench.json" \
         || echo "FAILED: kernel microbenchmark (continuing)"
 fi
@@ -531,6 +556,10 @@ if has_section http; then
     fi
     if [ -n "${DEVICE:-}" ]; then
         PS_SERVER+=(--device "${DEVICE}")
+    fi
+    if [ -n "${PS_SERVER_EXTRA}" ]; then
+        # shellcheck disable=SC2206
+        PS_SERVER+=(${PS_SERVER_EXTRA})
     fi
     http_sweep ps-http "${RESULT_DIR}/http/ps-server.log" "${PS_SERVER[@]}"
 

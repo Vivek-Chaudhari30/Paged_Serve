@@ -128,4 +128,6 @@ def test_cuda_kernel_is_benchmarked_and_correct(tmp_path):
     )
     rows = json.loads(out.read_text())["rows"]
     assert rc == 0
-    assert any(r["impl"] == "cuda" for r in rows)
+    assert any(r["impl"] == "cuda-v1" for r in rows)
+    v2 = [r for r in rows if r["impl"] == "cuda-v2"]
+    assert v2 and all(r["matches_reference"] and r["num_splits"] >= 1 for r in v2)

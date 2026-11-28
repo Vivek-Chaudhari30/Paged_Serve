@@ -73,8 +73,12 @@ def test_kernel_sweep_adds_one_variable_per_arm(tmp_path: Path):
     runs = list(expand("kernel", concurrency=(8,)))
     parsed = {r.arm: _parse(r, tmp_path) for r in runs}
     assert parsed["ps-gather"].attn_backend == "gather"
+    assert parsed["ps-cuda-v1"].attn_backend == "cuda"
+    assert parsed["ps-cuda-v1"].paged_attention_kernel == "v1"
     assert parsed["ps-cuda"].attn_backend == "cuda" and not parsed["ps-cuda"].enable_cuda_graphs
+    assert parsed["ps-cuda"].paged_attention_kernel == "v2"
     assert parsed["ps-cuda-graphs"].enable_cuda_graphs
+    assert parsed["ps-cuda-graphs"].paged_attention_kernel == "v2"
 
 
 def test_chunked_sweep_holds_the_workload_fixed(tmp_path: Path):

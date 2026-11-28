@@ -237,3 +237,48 @@ class TestOnStepCallback:
             # Every emitted token is accounted for; the callback never invents
             # tokens for a sequence that has already retired.
             assert emitted <= len(tokens)
+
+
+def _oversized(max_tokens: int = 4) -> PromptRequest:
+    """A request that cannot fit the test engines' max_seq_len of 128."""
+    [request] = tokenize_prompts(
+        [PromptRequest(prompt=" ".join(["w"] * 130), max_tokens=max_tokens, request_id="big")],
+        FakeTokenizer(),
+    )
+    return request
+
+
+class TestOversizedRequestsFailAlone:
+    """One request that cannot fit must fail by itself, on every arm.
+
+    The A6000 shakedown lost 4 x concurrency requests per static run (one long
+    prompt took its whole batch down) and every request of the CUDA-graph runs
+    (an admitted long prompt crashed a shared step).
+    """
+
+    @pytest.mark.parametrize("attn", ["gather", "contiguous"])
+    def test_static_batch_survives_one_oversized_member(self, tiny_model, attn):
+        backend = StaticEngineBackend(build_engine(tiny_model, backend=attn), max_batch_size=4)
+        workload = [*prompts(3), _oversized()]
+        records = asyncio.run(run_closed_loop(backend, workload, concurrency=4))
+        asyncio.run(backend.aclose())
+        failed = [r for r in records if not r.succeeded]
+        assert len(failed) == 1 and "exceeds" in (failed[0].error or "")
+        assert sum(r.succeeded for r in records) == 3
+
+    def test_continuous_run_survives_one_oversized_request(self, tiny_model):
+        backend = PagedServeBackend(build_engine(tiny_model))
+        workload = [*prompts(3), _oversized(), *prompts(2)]
+        records = asyncio.run(run_closed_loop(backend, workload, concurrency=3))
+        asyncio.run(backend.aclose())
+        assert sum(not r.succeeded for r in records) == 1
+        assert sum(r.succeeded for r in records) == 5
+
+    def test_add_request_refuses_before_touching_the_scheduler(self, tiny_model):
+        engine = build_engine(tiny_model)
+        engine.start()
+        with pytest.raises(ValueError, match="exceeds"):
+            engine.add_request(list(range(4, 4 + 126)), max_tokens=4)
+        with pytest.raises(ValueError, match="at least one token"):
+            engine.add_request([], max_tokens=4)
+        assert engine.scheduler.num_unfinished == 0

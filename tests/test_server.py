@@ -389,3 +389,43 @@ class TestNoLeaks:
                 },
             )
         assert _settled_free_blocks(engine) == before
+
+
+class TestOversizedRequests:
+    """A prompt that cannot fit max_seq_len is a 400, before anything streams."""
+
+    LONG = "word " * 400  # ~400 tokens against max_seq_len 256
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_completion_is_refused_with_400(self, served, stream):
+        client, engine = served
+        response = client.post(
+            "/v1/completions",
+            json={"model": "test-model", "prompt": self.LONG, "max_tokens": 8, "stream": stream},
+        )
+        assert response.status_code == 400
+        assert "max_seq_len" in response.json()["error"]["message"]
+        assert engine.scheduler.num_unfinished == 0
+
+    def test_chat_is_refused_with_400(self, served):
+        client, _ = served
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "test-model",
+                "messages": [{"role": "user", "content": self.LONG}],
+                "max_tokens": 8,
+            },
+        )
+        assert response.status_code == 400
+
+    def test_the_server_keeps_serving_afterwards(self, served):
+        client, _ = served
+        client.post(
+            "/v1/completions", json={"model": "test-model", "prompt": self.LONG, "max_tokens": 8}
+        )
+        ok = client.post(
+            "/v1/completions",
+            json={"model": "test-model", "prompt": "The capital of France is", "max_tokens": 4},
+        )
+        assert ok.status_code == 200

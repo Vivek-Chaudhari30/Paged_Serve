@@ -34,9 +34,11 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import platform
 import random
 import socket
+import subprocess
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, replace
@@ -350,6 +352,11 @@ def collect_environment() -> dict[str, Any]:
         "cuda": None,
         "driver": None,
         "gpu": None,
+        "gpu_clocks": None,
+        # Set by scripts/explorer_job.sbatch from whether `nvidia-smi -lgc`
+        # succeeded; None when the run was launched some other way.
+        "clocks_pinned": _env_flag("PAGEDSERVE_CLOCKS_PINNED"),
+        **_git_state(),
     }
     try:
         import torch
@@ -360,12 +367,91 @@ def collect_environment() -> dict[str, Any]:
     env["cuda"] = torch.version.cuda
     if torch.cuda.is_available():
         env["gpu"] = torch.cuda.get_device_name(0)
-        try:
-            # Present on CUDA builds only; absent on ROCm and older torch.
-            env["driver"] = torch.cuda.get_device_properties(0).driver_version  # type: ignore[attr-defined]
-        except AttributeError:
-            env["driver"] = None
+        smi = _nvidia_smi_query()
+        if smi is not None:
+            env["driver"] = smi.get("driver_version")
+            env["gpu_clocks"] = {
+                "sm_mhz": smi.get("clocks.sm"),
+                "max_sm_mhz": smi.get("clocks.max.sm"),
+            }
+        env["extension"] = _extension_state()
     return env
+
+
+def _env_flag(name: str) -> bool | None:
+    value = os.environ.get(name)
+    if value is None or value == "":
+        return None
+    return value.strip().lower() in ("1", "true", "yes")
+
+
+def _git_state() -> dict[str, Any]:
+    """The commit a run measured, and whether the tree had uncommitted changes.
+
+    A dirty tree means the numbers came from code that exists nowhere else.
+    """
+    root = Path(__file__).resolve().parents[1]
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, timeout=10
+        )
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"git_commit": None, "git_dirty": None}
+    if commit.returncode != 0:
+        return {"git_commit": None, "git_dirty": None}
+    return {
+        "git_commit": commit.stdout.strip(),
+        "git_dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
+    }
+
+
+def _nvidia_smi_query() -> dict[str, str] | None:
+    """Driver version and SM clocks of the card this process sees.
+
+    torch exposes no driver version, so nvidia-smi is asked. The card is the
+    first entry of CUDA_VISIBLE_DEVICES, the one torch calls device 0.
+    """
+    fields = ("driver_version", "clocks.sm", "clocks.max.sm")
+    index = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0].strip() or "0"
+    try:
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "-i",
+                index,
+                f"--query-gpu={','.join(fields)}",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    values = [v.strip() for v in result.stdout.strip().splitlines()[0].split(",")]
+    return dict(zip(fields, values, strict=False))
+
+
+def _extension_state() -> dict[str, Any]:
+    """Whether the compiled kernels were importable, and which decode kernels they hold."""
+    try:
+        from pagedserve import extension
+    except ImportError:
+        return {"available": False}
+    ops = extension.load()
+    if ops is None:
+        return {"available": False, "reason": extension.unavailable_reason()}
+    kernels = [k for k in ("v1", "v2") if hasattr(ops, f"paged_attention_{k}")]
+    return {"available": True, "paged_attention_kernels": kernels}
 
 
 def build_result(
@@ -525,12 +611,77 @@ def apply_shared_prefix(
     return out, len(chosen)
 
 
+class ContextFilter:
+    """Keeps every prompt inside the context window, identically for every arm.
+
+    One rule, applied before any backend sees a request: the prompt, plus any
+    shared prefix the run will prepend, plus ``max_tokens``, must fit
+    ``max_seq_len``. Without it each system decides for itself -- the static
+    arm fails a request (and with it the whole batch), the continuous arm
+    serves it, vLLM answers 400 -- and the arms quietly measure different
+    workloads. ShareGPT has a long tail of multi-thousand-token first turns,
+    so this is not hypothetical.
+
+    Counts what it saw and refused, for the result file.
+    """
+
+    def __init__(
+        self, tokenizer: Any, *, max_seq_len: int, max_tokens: int, reserve_tokens: int = 0
+    ) -> None:
+        self.tokenizer = tokenizer
+        self.max_seq_len = max_seq_len
+        self.max_tokens = max_tokens
+        self.reserve_tokens = reserve_tokens
+        self.checked = 0
+        self.rejected = 0
+        self.dropped_after_transforms = 0
+
+    @property
+    def budget(self) -> int:
+        """Prompt tokens a request may carry before its own text, after the reserve."""
+        return self.max_seq_len - self.max_tokens - self.reserve_tokens
+
+    def __call__(self, text: str) -> bool:
+        self.checked += 1
+        fits = len(self.tokenizer(text).input_ids) <= self.budget
+        if not fits:
+            self.rejected += 1
+        return fits
+
+    def final_check(self, prompts: list[PromptRequest]) -> list[PromptRequest]:
+        """Drop anything the transforms pushed over the limit. Expected to drop nothing."""
+        kept = [
+            p
+            for p in prompts
+            if p.prompt_tokens is None or p.prompt_tokens + p.max_tokens <= self.max_seq_len
+        ]
+        self.dropped_after_transforms = len(prompts) - len(kept)
+        if self.dropped_after_transforms:
+            logger.warning(
+                "%d prompts exceeded max_seq_len after the prefix/long-prompt transforms "
+                "and were dropped",
+                self.dropped_after_transforms,
+            )
+        return kept
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "max_seq_len": self.max_seq_len,
+            "max_tokens": self.max_tokens,
+            "reserve_tokens": self.reserve_tokens,
+            "pool_checked": self.checked,
+            "pool_rejected": self.rejected,
+            "dropped_after_transforms": self.dropped_after_transforms,
+        }
+
+
 def load_sharegpt(
     path: str | Path,
     num_requests: int,
     *,
     rng: random.Random,
     max_tokens: int,
+    fits: Callable[[str], bool] | None = None,
 ) -> list[PromptRequest]:
     """Load prompts from a ShareGPT-format conversation dump.
 
@@ -541,6 +692,12 @@ def load_sharegpt(
 
     ``prompt_tokens`` is left as ``None`` — counting tokens requires the
     server's own tokenizer, and the backend that has one should report it.
+
+    ``fits``, when given, is consulted lazily while walking the shuffled pool:
+    prompts it refuses are skipped and the next one taken, so the run still
+    gets ``num_requests`` prompts and only about that many are tokenized. The
+    shuffle consumes the same randomness either way, so the arrival schedule
+    drawn from ``rng`` afterwards is unchanged by filtering.
     """
     entries = json.loads(Path(path).read_text())
     prompts: list[str] = []
@@ -552,6 +709,16 @@ def load_sharegpt(
     if not prompts:
         raise ValueError(f"no usable human turns found in {path}")
     rng.shuffle(prompts)
+    if fits is not None:
+        accepted: list[str] = []
+        for text in prompts:
+            if len(accepted) == num_requests:
+                break
+            if fits(text):
+                accepted.append(text)
+        if not accepted:
+            raise ValueError(f"no prompt in {path} fits the context window")
+        prompts = accepted
     # Cycle if the dataset is smaller than the requested request count, so a
     # long sweep does not silently run short.
     chosen = [prompts[i % len(prompts)] for i in range(num_requests)]
@@ -627,9 +794,14 @@ def _build_backend(name: str, args: argparse.Namespace) -> BackendFn:
                 max_num_seqs=args.max_num_seqs,
                 preemption_policy=args.preemption_policy,
                 enable_chunked_prefill=args.enable_chunked_prefill,
+                # Recorded, so the config block says which arm ran. Both static
+                # arms run through StaticEngineBackend (engine.generate), which
+                # does not consult the scheduler; the flag is the truth either way.
+                static_batching=bool(args.static_batching or args.no_paging),
             ),
             attn_backend=attn,
             enable_cuda_graphs=args.enable_cuda_graphs,
+            paged_attention_kernel=args.paged_attention_kernel,
         )
         # Static batching is the arm for both the contiguous cache and the
         # paged-without-scheduling comparison; the contiguous backend cannot do
@@ -821,6 +993,13 @@ def build_parser() -> argparse.ArgumentParser:
         "compiled extension and a CUDA device are present, else 'gather'.",
     )
     parser.add_argument(
+        "--paged-attention-kernel",
+        default="v2",
+        choices=("v1", "v2"),
+        help="pagedserve backend, cuda attention: which decode kernel to launch. v1 is the "
+        "kept control (one block per head and sequence); v2 is split-K with 16-byte loads.",
+    )
+    parser.add_argument(
         "--enable-chunked-prefill",
         action="store_true",
         help="pagedserve backend: split long prompts into token-budget chunks.",
@@ -852,6 +1031,20 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 async def _main_async(args: argparse.Namespace) -> dict[str, Any]:
     rng = random.Random(args.seed)
     backend = _build_backend(args.backend, args)
+    tokenizer = getattr(backend, "tokenizer", None)
+    context_filter: ContextFilter | None = None
+    if tokenizer is not None:
+        reserve = 0
+        if args.shared_prefix_words > 0:
+            # The prefix is prepended after selection; leave room for it, plus
+            # a little for tokens that merge or split at the seam.
+            reserve = len(tokenizer(shared_prefix_text(args.shared_prefix_words)).input_ids) + 2
+        context_filter = ContextFilter(
+            tokenizer,
+            max_seq_len=args.max_seq_len,
+            max_tokens=args.max_tokens,
+            reserve_tokens=reserve,
+        )
 
     if args.prompt_words > 0:
         if args.dataset:
@@ -862,7 +1055,11 @@ async def _main_async(args: argparse.Namespace) -> dict[str, Any]:
         dataset_name = f"synthetic-{args.prompt_words}w"
     elif args.dataset:
         prompts = load_sharegpt(
-            args.dataset, args.num_requests, rng=rng, max_tokens=args.max_tokens
+            args.dataset,
+            args.num_requests,
+            rng=rng,
+            max_tokens=args.max_tokens,
+            fits=context_filter,
         )
         dataset_name = str(args.dataset)
     else:
@@ -884,11 +1081,12 @@ async def _main_async(args: argparse.Namespace) -> dict[str, Any]:
 
     # A backend that owns a tokenizer can fill in the prompt lengths the dataset
     # loader refused to guess, which is what makes prompt throughput reportable.
-    tokenizer = getattr(backend, "tokenizer", None)
     if tokenizer is not None:
         from bench.baseline_hf import tokenize_prompts
 
         prompts = tokenize_prompts(prompts, tokenizer)
+    if context_filter is not None:
+        prompts = context_filter.final_check(prompts)
 
     lag: DispatchLag | None = None
     try:
@@ -929,6 +1127,9 @@ async def _main_async(args: argparse.Namespace) -> dict[str, Any]:
     }
     if lag is not None:
         workload["dispatch_lag"] = lag.to_dict()
+    # Which prompts were eligible at all. Every arm of a comparison must show
+    # the same filter, or they did not run the same workload.
+    workload["context_filter"] = context_filter.to_dict() if context_filter else None
 
     # The realised fraction, not the requested one: a TTFT number from a
     # prefix-caching run is uninterpretable without the shared-prefix share of

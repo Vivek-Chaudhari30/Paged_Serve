@@ -154,7 +154,7 @@ This describes the tree as it exists. If you add or remove a file, update it.
 │
 ├── csrc/
 │   ├── bindings.cpp        # pybind11 module definition
-│   ├── paged_attention.cu  # decode kernel
+│   ├── paged_attention.cu  # decode kernels: v1 (control) and v2 (split-K, default)
 │   ├── cache_kernels.cu    # reshape_and_cache, copy_blocks, swap_blocks
 │   └── trivial.cu          # build canary
 │
@@ -304,22 +304,53 @@ GPU work: verify the CUDA kernel and CUDA graphs, then run the sweep and commit 
 | 1 Naive engine, contiguous KV | complete; golden-verified on CPU and T4 |
 | 2 Paged KV, gather backend | complete; golden-verified on CPU and T4 |
 | 3 Continuous batching | complete; golden-verified on CPU and T4, both preemption policies |
-| 4 CUDA paged attention | **code complete, never compiled.** CPU-tested through `paged_reference.py` only |
+| 4 CUDA paged attention | v1 compiled and matched the reference on an RTX A6000 (shakedown). **v2 (split-K, default) written blind**: its merge math is CPU-tested through `paged_reference.paged_attention_v2`; the kernel itself has never run |
 | 5 Prefix caching | complete; golden-verified on CPU and T4, cache on and off |
 | 6 OpenAI-compatible server | complete; CPU-verified |
-| 7 Chunked prefill, CUDA graphs, async detok | code complete; chunked prefill golden-verified on CPU; CUDA graphs never run |
-| 8 Ablations | tooling complete (`bench/sweep.py`, CLI flags, `scripts/make_charts.sh`); no sweep run |
+| 7 Chunked prefill, CUDA graphs, async detok | code complete; chunked prefill golden-verified on CPU; CUDA graphs crashed in the shakedown (fixed, see below), never golden-tested on a GPU |
+| 8 Ablations | tooling complete; one A6000 shakedown sweep run (2026-11-27), **audited and void** — see below |
 | 9 Writeup | `docs/design.md`, `docs/vllm-gap.md`, `docs/design-qa.md` written; results await a sweep |
 
-`results/` does not exist. Phases 0, 2, 3, 5 and 6 each hang on exactly one unchecked box, and
-it is the same box: run the sweep on a GPU. One successful GPU session closes all five.
+No result in `results/` is quotable yet. Phases 0, 2, 3, 5 and 6 each hang on exactly one
+unchecked box, and it is the same box: a clean GPU sweep. One successful GPU session closes all five.
+
+### The A6000 shakedown (2026-11-27) and what it changed
+
+Raw files in `results/20261127T*-local/` (uncommitted). Nothing in them may be quoted; they
+are evidence of the bugs below, all fixed on the Mac and **not yet re-verified on a GPU**:
+
+- **CUDA-graph runs failed 217–224 of 224 requests.** `add_request` never checked
+  `max_seq_len`, so a 5.5k-token ShareGPT prompt was admitted, outgrew the graph runner's
+  block table, and the exception failed every request in flight. Fixed: `check_fits` in
+  `add_request` (and a 400 in the server routes); `DecodeGraphRunner.can_run` now sends any
+  batch it cannot fit to the eager path instead of raising.
+- **Static and contiguous arms lost exactly 4 × concurrency requests** (one oversized prompt
+  failed its whole static batch), while the continuous arm served those prompts and vLLM
+  refused them with HTTP 400: three arms, three workloads. Fixed: `bench.loadgen.ContextFilter`
+  applies one context-window rule to every backend before the run (recorded as
+  `workload.context_filter`), and the static backend refuses a request alone.
+- **The v1 kernel is correct but latency-bound**: ~0.77 GB/s at batch 1, time linear in
+  seq_len and nearly flat in batch, and every system arm ran on it. Hence v2.
+- **Prefix and Poisson arms ran past saturation** (TTFT p50 13–18 s at ≥ 8 req/s): a 97% prefix
+  hit rate moved nothing. The job script now uses `PREFIX_RATE=4` and `RATES="1 2 4 6 8 12 16"`.
+- **The preemption sweep barely preempted** (15 in ~4000 steps; swap and recompute identical).
+  It now generates 512 tokens per request so running sequences actually outgrow the cache.
+- **Provenance:** `driver` was always null (torch has no such field) and `git_dirty` was always
+  true (it counted the untracked `results/` the run was writing). Each result's environment now
+  records the driver and SM clocks from nvidia-smi, the commit and tracked-file dirtiness, the
+  `clocks_pinned` flag, and which decode kernels the extension holds.
 
 ### Next GPU session, in order
 
-1. `python setup.py build_ext --inplace`, then `pytest -m gpu tests/test_attention_cuda.py`
-   (compiled kernels diffed against the reference ops).
+1. `python setup.py build_ext --inplace` (rebuild: v2 is new), then
+   `pytest -m gpu tests/test_attention_cuda.py` — v1 and v2 against the reference, including
+   v2's split path, its unsplit multi-partition path, its fallbacks, and a CUDA-graph replay.
 2. The golden gate on the `cuda` backend:
-   `PAGEDSERVE_TEST_DEVICE=cuda PAGEDSERVE_TEST_DTYPE=float16 pytest`.
+   `PAGEDSERVE_TEST_DEVICE=cuda PAGEDSERVE_TEST_DTYPE=float16 pytest`. This now includes
+   `TestContinuousOnEveryKernel`: continuous batching on cuda-v1, cuda-v2 and cuda-v2 with
+   CUDA graphs, each token-for-token against HuggingFace. Before it, no golden test ever
+   launched the decode kernel — the `engine` fixture's cuda arm drives `generate()`, whose
+   static path reads through the oracle.
 3. Only then the sweep, and commit the raw JSON under `results/`. Two sessions, so the
    dead-man's switch cannot take the whole run with it:
    - `scripts/aws_bench.sh` with the default sections (baselines, arms, prefix, poisson);
@@ -343,6 +374,9 @@ Correctness only. A Kaggle T4 is shared and unpinnable, so its timings are not e
 - **Capacity profiling is optimistic unless a forward pass is injected.** Without
   `run_max_shape_forward`, `profile_num_blocks` counts activation memory as zero — it handed
   13.1 GB of a 14.6 GiB T4 to KV. Pass `--num-blocks` explicitly for any run that must not OOM.
+- **v2 reads KV once per query head**, not once per KV head: GQA heads that share a KV head
+  re-read it (through L2, if it is still there). A block per KV head serving all its query
+  heads is the next kernel step; measure v2 first.
 - **The client-disconnect test failed on a T4** while passing on CPU.
   `scripts/gpu_diagnose_disconnect.py` is the committed diagnostic; Phase 7 reworked abort
   handling (deferred aborts, prompt block release), and the test must be re-run on a GPU.
