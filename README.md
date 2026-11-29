@@ -17,8 +17,11 @@ imports none of them:
   and retires requests between decode steps.
 - **Prefix caching.** Shared prompt prefixes reuse KV blocks: blocks are hashed as a chain,
   refcounted, copied on write and evicted LRU.
-- **Custom CUDA paged attention.** A decode kernel reads K/V in place through the block table
+- **Custom CUDA paged attention.** Decode kernels read K/V in place through the block table
   with an online softmax, plus scatter, copy and swap kernels, bound to Python via pybind11.
+  v1 is the kept control (one block per head and sequence, one token at a time). v2 is the
+  default: split-K over 512-token partitions, vectorized loads, and a merge of the partial
+  softmaxes. Shapes that v2 does not cover fall back to v1.
 - **Chunked prefill and CUDA graphs.** Long prompts are split into chunks so they don't stall
   decodes, and pure-decode batches replay from bucketed CUDA graphs.
 - **OpenAI-compatible HTTP API.** `/v1/completions` and `/v1/chat/completions` over FastAPI,
@@ -32,10 +35,11 @@ The model forward pass (RMSNorm, RoPE, GQA, SwiGLU) is hand-written too. Hugging
 
 ## Status
 
-> **Correctness is verified on a GPU. Performance has not been measured yet.** There is no
-> throughput or latency number anywhere in this repository, and there won't be until a
-> benchmark sweep has run and its raw output is committed under `results/`.
-> See [Results](#results).
+> **No throughput or latency number in this repository is quotable.** Paging, continuous
+> batching and prefix caching match a HuggingFace reference on a GPU. The default decode
+> kernel (v2) has not run on a GPU, and the one sweep that did run — an RTX A6000 shakedown
+> on 2026-11-27 — was audited void. A number lands here only after a clean sweep commits its
+> raw JSON under `results/`. See [Results](#results).
 
 | Phase | What it adds | State |
 |---|---|---|
@@ -43,15 +47,16 @@ The model forward pass (RMSNorm, RoPE, GQA, SwiGLU) is hand-written too. Hugging
 | 1 | Hand-written Llama-family model, contiguous KV cache, golden test | ✅ complete |
 | 2 | Paged KV cache, block manager, gather attention backend | ✅ complete |
 | 3 | Continuous batching scheduler, recompute and swap preemption | ✅ complete |
-| 4 | Custom CUDA paged attention and cache kernels (`cuda` backend) | 🟡 code complete, CPU-tested through reference ops, **not yet compiled or run on a GPU** |
+| 4 | Custom CUDA paged attention and cache kernels (`cuda` backend) | 🟡 v1 compiled and matched the reference on an RTX A6000. v2 (split-K, default) is written; its merge math is CPU-tested; the kernel has not run on a GPU |
 | 5 | Block-aligned prefix caching with LRU eviction | ✅ complete |
 | 6 | OpenAI-compatible server, streaming, full sampling | ✅ complete |
-| 7 | Chunked prefill, CUDA graphs, async detokenization | 🟡 code complete; chunked prefill golden-verified on CPU; CUDA graphs not yet run on a GPU |
-| 8 | Ablation flags, sweep driver, chart generation | 🟡 tooling complete; **no sweep run yet** |
-| 9 | Design doc, vLLM gap analysis, design Q&A | 🟡 written; results sections wait on a sweep |
+| 7 | Chunked prefill, CUDA graphs, async detokenization | 🟡 chunked prefill golden-verified on CPU. CUDA graphs ran in the A6000 shakedown, crashed, and the crash is fixed in tree; not re-run on a GPU |
+| 8 | Ablation flags, sweep driver, chart generation | 🟡 tooling complete. One A6000 shakedown sweep (2026-11-27) was audited and voided. No quotable results |
+| 9 | Design doc, vLLM gap analysis, design Q&A | 🟡 written; results sections wait on a clean sweep |
 
-Phases 0–3, 5 and 6 have been verified on a CPU and on a Tesla T4. The remaining open item
-is the same for every phase: **run the benchmark sweep on a pinned GPU**.
+Phases 0–3, 5 and 6 are verified on a CPU and on a Tesla T4. The open item is a clean GPU
+session: rebuild the extension, pass the golden gate on the `cuda` backend (v1, v2, and v2
+with CUDA graphs), then run the sweep and commit `results/`.
 
 ---
 
@@ -69,7 +74,7 @@ flowchart TD
     M --> AB{Attention backend}
     AB --> AC[contiguous<br/>no paging, ablation floor]
     AB --> AG[gather<br/>correctness oracle]
-    AB --> AK[cuda<br/>paged attention kernel]
+    AB --> AK[cuda<br/>paged attention v2<br/>v1 kept as control]
     AG --> KV[(Paged KV cache<br/>layers × 2 × blocks × block_size × heads × dim)]
     AK --> KV
     E --> G[CUDA graphs<br/>bucketed decode replay]
@@ -143,6 +148,7 @@ from the checkpoint instead of branching on the model name.
 | `--enable-prefix-caching` | reuse KV blocks across shared prompt prefixes |
 | `--enable-chunked-prefill` | split long prompts into budget-sized chunks |
 | `--enable-cuda-graphs` | replay pure-decode batches from captured graphs (`cuda` backend only) |
+| `--paged-attention-kernel {v1,v2}` | decode kernel for the `cuda` backend. v2 is the default; v1 is the kept control |
 | `--preemption-policy {recompute,swap}` | what to do with a victim when blocks run out |
 | `--block-size`, `--max-num-seqs`, `--max-num-batched-tokens`, `--swap-space-blocks` | capacity and budget knobs |
 
@@ -174,6 +180,9 @@ scripts/make_charts.sh results docs/charts
 | `block-size` | block sizes 1 to 128 on the continuous arm |
 | `preemption` | recompute vs swap under a starved cache |
 | `prefix` | shared-prefix fraction 0 to 0.9, prefix cache off vs on |
+| `kernel` | gather, then cuda v1, cuda v2, and cuda v2 with CUDA graphs |
+| `chunked-prefill` | chunked prefill off, then on, across token budgets |
+| `http` | this server and `vllm serve`, measured by the same OpenAI client |
 
 The protocol is strict: one machine per result set with the GPU, driver, CUDA and torch
 versions recorded; warm-up runs discarded; at least three runs with the median and spread
@@ -188,13 +197,18 @@ every chart regenerated from `results/`, never drawn by hand. Supporting scripts
 
 ## Results
 
-`TODO(bench)`: **no performance has been measured.**
+`TODO(bench)`: **no quotable performance number exists.**
+
+An RTX A6000 shakedown on 2026-11-27 did write raw JSON. It was audited and voided: the arms
+did not see the same prompts, CUDA-graph runs failed in flight, and every system arm ran on
+the v1 kernel. Those files are not committed, and nothing from them is reported here. The
+bugs that voided the run are fixed in tree and have not been re-checked on a GPU.
 
 Every number that ends up here will trace back to a raw result JSON committed under `results/`,
 produced by a script in `bench/`, on hardware named next to it. This repository has one rule
 that comes before all the others: **no number goes in without a measurement behind it.** No
-estimates, no figures from the literature, no illustrative placeholders. That rule is written
-down in [AGENTS.md §2.1](AGENTS.md).
+estimates, no figures from the literature, no illustrative placeholders, and no figure from a
+run that failed its own audit. That rule is written down in [AGENTS.md §2.1](AGENTS.md).
 
 ## What has been verified
 
@@ -213,6 +227,16 @@ bookkeeping, which is why they are kept apart from Results.
 - The CUDA extension build canary passes 13/13, including a loader test in a fresh subprocess.
 
 A shared, unpinnable T4 can't produce a timing worth reporting, so none of the above was timed.
+
+**Kernel check on an RTX A6000 (shakedown, 2026-11-27).** Correctness only; the sweep from
+the same session is void, so this says nothing about speed:
+
+- The v1 decode kernel compiled and matched the PyTorch reference.
+- v2 has not been launched on a GPU. Its merge math is tested on CPU through
+  `paged_reference.paged_attention_v2`.
+- CUDA graphs crashed in that session when a prompt longer than `max_seq_len` was admitted.
+  Admission now refuses a request that cannot fit, and a graph runner that cannot hold a
+  batch falls back to the eager path. Neither fix has been re-run on a GPU.
 
 **KV allocation bookkeeping** (4 prompts, `block_size=16`, CPU/fp32). This is allocated-vs-live
 accounting, so it doesn't depend on the device, but it depends entirely on `max_seq_len` and
@@ -246,7 +270,10 @@ online-softmax structure.
 The golden test is the commit gate, and it is never loosened to make it pass. It skips (and
 says so loudly) when the reference model isn't cached locally, so fetch it first with
 `hf download Qwen/Qwen2.5-0.5B-Instruct`. The gate depends on the device it runs on, so
-`pytest -m gpu` is **not** the GPU suite. To run the whole suite on a GPU:
+`pytest -m gpu` is **not** the GPU suite: that marker selects only the tests that cannot
+run without CUDA, and the golden gate is not among them. The command below is the GPU
+suite. It also checks continuous batching on cuda v1, cuda v2, and cuda v2 with CUDA
+graphs, each token-for-token against HuggingFace. That run has not happened yet:
 
 ```bash
 PAGEDSERVE_TEST_DEVICE=cuda PAGEDSERVE_TEST_DTYPE=float16 pytest
