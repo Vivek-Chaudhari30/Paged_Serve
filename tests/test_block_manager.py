@@ -495,6 +495,93 @@ class TestPrefixReuse:
         assert manager.prefix_cache.stats.evictions > 0
         manager.check_invariants()
 
+    def test_a_reclaimable_block_is_not_used(self):
+        """Used and free partition the cache, reclaimable blocks on the free side.
+
+        The A6000 run 2 regression: a released cached block sat in the LRU pool,
+        num_free_blocks counted it free and num_used_blocks counted it used, so
+        with no eviction pressure "used" grew to every block ever touched.
+        """
+        manager = self.cache_manager()
+        tokens = list(range(BLOCK_SIZE * 2))
+        manager.allocate(1, len(tokens), token_ids=tokens)
+        manager.seal(1, tokens, len(tokens))
+        assert manager.num_used_blocks == 2
+        manager.free(1)
+        assert manager.prefix_cache.num_reclaimable == 2
+        assert manager.num_used_blocks == 0
+        assert manager.num_used_blocks + manager.num_free_blocks == manager.num_blocks
+        assert manager.held_slot_utilization({}) is None
+
+    def test_a_reused_block_is_used_again(self):
+        manager = self.cache_manager()
+        tokens = list(range(BLOCK_SIZE * 2))
+        manager.allocate(1, len(tokens), token_ids=tokens)
+        manager.seal(1, tokens, len(tokens))
+        manager.free(1)
+        manager.allocate(2, len(tokens), token_ids=tokens)
+        assert manager.num_used_blocks == 2
+        assert manager.num_used_blocks + manager.num_free_blocks == manager.num_blocks
+
+    def test_a_shared_prefix_is_live_once(self):
+        """Two holders of one sealed prefix: live once, so the ratio is exact, not > 1.
+
+        The per-sequence token sum would count 4 blocks of tokens against 2 held
+        blocks and read 2.0 -- clamped to 1.0 in run 2, which is why its cache-on
+        peak was exactly 1.
+        """
+        manager = self.cache_manager()
+        prefix = list(range(BLOCK_SIZE * 2))
+        manager.allocate(1, len(prefix), token_ids=prefix)
+        manager.seal(1, prefix, len(prefix))
+        manager.allocate(2, len(prefix), token_ids=prefix)
+        assert manager.num_used_blocks == 2
+        computed = {1: len(prefix), 2: len(prefix)}
+        assert manager.held_slot_utilization(computed) == pytest.approx(1.0)
+
+    def test_a_shared_prefix_with_private_tails(self):
+        manager = self.cache_manager()
+        prefix = list(range(BLOCK_SIZE * 2))
+        manager.allocate(1, len(prefix), token_ids=prefix)
+        manager.seal(1, prefix, len(prefix))
+        # Each request adds one token past the shared blocks: one private,
+        # mostly empty block each.
+        manager.allocate(2, len(prefix) + 1, token_ids=prefix + [500])
+        manager.allocate(3, len(prefix) + 1, token_ids=prefix + [600])
+        manager.free(1)
+        assert manager.num_used_blocks == 4
+        computed = {2: len(prefix) + 1, 3: len(prefix) + 1}
+        live = 2 * BLOCK_SIZE + 2  # the prefix once, one token in each tail
+        assert manager.held_slot_utilization(computed) == pytest.approx(live / (4 * BLOCK_SIZE))
+
+    def test_uncomputed_slots_are_not_live(self):
+        """A block reserved for tokens whose KV is not written yet is held, not live."""
+        manager = self.cache_manager()
+        manager.allocate(1, BLOCK_SIZE * 2)
+        assert manager.held_slot_utilization({1: BLOCK_SIZE}) == pytest.approx(0.5)
+        assert manager.held_slot_utilization({1: 0}) == pytest.approx(0.0)
+
+    def test_a_forked_partial_block_is_counted_once(self):
+        manager = self.cache_manager()
+        manager.allocate(1, BLOCK_SIZE + 1)
+        manager.fork(1, 2)
+        assert manager.num_used_blocks == 2
+        computed = {1: BLOCK_SIZE + 1, 2: BLOCK_SIZE + 1}
+        assert manager.held_slot_utilization(computed) == pytest.approx(
+            (BLOCK_SIZE + 1) / (2 * BLOCK_SIZE)
+        )
+
+    def test_caching_off_ratio_is_the_token_sum(self):
+        """Without sharing the slot count reduces to the old per-sequence sum."""
+        manager = BlockManager(16, BLOCK_SIZE, watermark=0.0, enable_prefix_caching=False)
+        manager.allocate(1, BLOCK_SIZE + 1)
+        manager.allocate(2, 3 * BLOCK_SIZE)
+        computed = {1: BLOCK_SIZE + 1, 2: 3 * BLOCK_SIZE}
+        held = manager.num_used_blocks * BLOCK_SIZE
+        assert manager.held_slot_utilization(computed) == pytest.approx(
+            sum(computed.values()) / held
+        )
+
     def test_caching_off_never_reuses(self):
         manager = BlockManager(16, BLOCK_SIZE, watermark=0.0, enable_prefix_caching=False)
         tokens = list(range(BLOCK_SIZE * 2))

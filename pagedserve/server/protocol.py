@@ -53,6 +53,16 @@ class SamplingFields(BaseModel):
     seed: int | None = None
     stop: str | list[str] | None = None
     stream: bool = False
+    # vLLM's extension, accepted so one benchmark client can ask both servers
+    # for the same work: generate exactly max_tokens, never stopping on EOS.
+    # Stop strings still apply; only the stop *tokens* are dropped.
+    ignore_eos: bool = False
+    # OpenAI's streaming option: {"include_usage": true} adds a final event
+    # carrying the token counts.
+    stream_options: dict[str, Any] | None = None
+
+    def include_usage(self) -> bool:
+        return bool(self.stream_options and self.stream_options.get("include_usage"))
 
     # Accepted, ignored. See UNSUPPORTED.
     presence_penalty: float = 0.0
@@ -78,7 +88,7 @@ class SamplingFields(BaseModel):
             top_k=self.top_k,
             repetition_penalty=self.repetition_penalty,
             max_tokens=self.max_tokens,
-            stop_token_ids=stop_token_ids,
+            stop_token_ids=() if self.ignore_eos else stop_token_ids,
             stop_strings=self.stop_strings(),
             n=self.n,
             seed=self.seed,

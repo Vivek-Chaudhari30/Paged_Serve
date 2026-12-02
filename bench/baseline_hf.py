@@ -31,7 +31,13 @@ so excluding them here too keeps the comparison symmetric and isolates
 scheduling and memory management rather than tokenizer performance.
 
 EOS counts as an output token. The engine must use the same rule or the
-throughput comparison is skewed.
+throughput comparison is skewed. So must the stop set: the baseline stops on the
+checkpoint's ``generation_config.json`` EOS ids, which is what the engine and
+vLLM read. ``tokenizer.eos_token_id`` alone is one of them. For Qwen2.5-Instruct
+it is ``<|im_end|>``, while a raw, untemplated ShareGPT prompt often ends in
+``<|endoftext|>``. The A6000 run 2 baseline stopped on the one and generated
+straight through the other, so every HF request ran to max_tokens while the
+engine stopped early on the same prompts.
 """
 
 from __future__ import annotations
@@ -39,7 +45,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Sequence
+import weakref
+from collections.abc import AsyncIterator, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -63,6 +70,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "BaselineConfig",
+    "checkpoint_stop_ids",
     "dtype_kwarg",
     "HFBaselineBackend",
     "count_output_tokens",
@@ -90,6 +98,9 @@ class BaselineConfig:
     batch_timeout: float = 0.05
     max_new_tokens_cap: int = 2048
     trust_remote_code: bool = False
+    # Generate exactly max_tokens per request, never stopping on EOS: the same
+    # work as the engine's and vLLM's ignore_eos, whatever each one samples.
+    ignore_eos: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -99,6 +110,7 @@ class BaselineConfig:
             "max_batch_size": self.max_batch_size,
             "batch_timeout": self.batch_timeout,
             "max_new_tokens_cap": self.max_new_tokens_cap,
+            "ignore_eos": self.ignore_eos,
         }
 
 
@@ -145,8 +157,69 @@ def load_model_and_tokenizer(config: BaselineConfig) -> tuple[Any, Any]:
     return model, tokenizer
 
 
+def _stop_set(eos: int | Iterable[int] | None) -> frozenset[int]:
+    """Normalise an EOS spec (one id, several, or none) to a set."""
+    if eos is None:
+        return frozenset()
+    if isinstance(eos, int):
+        return frozenset((eos,))
+    return frozenset(int(token) for token in eos)
+
+
+def checkpoint_stop_ids(model: Any, tokenizer: Any) -> tuple[int, ...]:
+    """The stop tokens the engine uses for this checkpoint.
+
+    ``model.generation_config`` is loaded from ``generation_config.json`` when
+    the checkpoint has one, which is the file ``pagedserve.config.ModelConfig``
+    reads too. The tokenizer's single EOS is the fallback for a checkpoint
+    without one.
+
+    Remembered per model object on first sight: ``HFBaselineBackend`` replaces
+    the model's generation config with a neutral one, and a second backend
+    over the same model must not read its stop set back from that.
+    """
+    try:
+        cached = _CHECKPOINT_STOPS.get(model)
+    except TypeError:  # not weak-referenceable: nothing to remember it by
+        cached = None
+    if cached is not None:
+        return cached
+    stops = _stop_set(getattr(getattr(model, "generation_config", None), "eos_token_id", None))
+    if not stops and tokenizer.eos_token_id is not None:
+        stops = frozenset((int(tokenizer.eos_token_id),))
+    result = tuple(sorted(stops))
+    with contextlib.suppress(TypeError):
+        _CHECKPOINT_STOPS[model] = result
+    return result
+
+
+_CHECKPOINT_STOPS: weakref.WeakKeyDictionary[Any, tuple[int, ...]] = weakref.WeakKeyDictionary()
+
+
+def neutral_generation_config(
+    pad_token_id: int | None, stop_ids: Sequence[int], bos_token_id: int | None = None
+) -> GenerationConfig:
+    """A model-level generation config with no sampling defaults in it.
+
+    ``generate()`` fills fields of the per-call config from the model's own
+    ``generation_config``, by a rule that differs across transformers versions:
+    recent releases fill fields left as ``None``, and some 4.5x releases
+    replaced any field equal to its global default, which overrides an
+    explicit ``do_sample=False`` with a checkpoint's ``do_sample=True``. Qwen2.5
+    ships ``do_sample=True, temperature=0.7, top_p=0.8, top_k=20,
+    repetition_penalty=1.1``. Swapping the model's config for this one leaves
+    neither rule anything to import, so the baseline is greedy and unpenalised
+    on every version.
+    """
+    return GenerationConfig(
+        bos_token_id=bos_token_id,
+        pad_token_id=pad_token_id,
+        eos_token_id=list(stop_ids) or None,
+    )
+
+
 def count_output_tokens(
-    generated_ids: Sequence[int], eos_token_id: int | None, max_tokens: int
+    generated_ids: Sequence[int], eos_token_id: int | Iterable[int] | None, max_tokens: int
 ) -> int:
     """How many tokens a sequence really produced, EOS included.
 
@@ -157,9 +230,10 @@ def count_output_tokens(
 
     Pure, so it can be tested without a model.
     """
+    stops = _stop_set(eos_token_id)
     limit = min(len(generated_ids), max_tokens)
     for i in range(limit):
-        if eos_token_id is not None and generated_ids[i] == eos_token_id:
+        if generated_ids[i] in stops:
             return i + 1
     return limit
 
@@ -194,11 +268,11 @@ class _StreamingCriteria(StoppingCriteria):
         self,
         loop: asyncio.AbstractEventLoop,
         pendings: Sequence[_Pending],
-        eos_token_id: int | None,
+        eos_token_id: int | Iterable[int] | None,
     ) -> None:
         self._loop = loop
         self._pendings = list(pendings)
-        self._eos = eos_token_id
+        self._stops = _stop_set(eos_token_id)
         self.counts = [0] * len(pendings)
         self.finished = [False] * len(pendings)
 
@@ -211,7 +285,7 @@ class _StreamingCriteria(StoppingCriteria):
                 continue
             self.counts[i] += 1
             self._emit(i, str(token_id))
-            if token_id == self._eos or self.counts[i] >= self._pendings[i].request.max_tokens:
+            if token_id in self._stops or self.counts[i] >= self._pendings[i].request.max_tokens:
                 self._finish(i)
         return torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
 
@@ -250,6 +324,17 @@ class HFBaselineBackend:
         self.model = model
         self.tokenizer = tokenizer
         self.config = config
+        # The stop set every arm shares, read before the model's generation
+        # config is replaced by a neutral one (see neutral_generation_config).
+        self.stop_ids: tuple[int, ...] = (
+            () if config.ignore_eos else checkpoint_stop_ids(model, tokenizer)
+        )
+        model_gen = getattr(model, "generation_config", None)
+        model.generation_config = neutral_generation_config(
+            tokenizer.pad_token_id,
+            self.stop_ids,
+            bos_token_id=getattr(model_gen, "bos_token_id", None),
+        )
         self.device = resolve_device(config.device)
         self._incoming: asyncio.Queue[_Pending] = asyncio.Queue()
         self._task: asyncio.Task | None = None
@@ -302,7 +387,7 @@ class HFBaselineBackend:
     async def _run_batch(self, batch: list[_Pending], loop: asyncio.AbstractEventLoop) -> None:
         self.batches_run += 1
         self.batch_sizes.append(len(batch))
-        criteria = _StreamingCriteria(loop, batch, self.tokenizer.eos_token_id)
+        criteria = _StreamingCriteria(loop, batch, self.stop_ids)
         try:
             # to_thread keeps the event loop free, so open-loop arrivals stay on
             # schedule while the GPU is busy. Without this the generator's own
@@ -335,7 +420,7 @@ class HFBaselineBackend:
             do_sample=False,  # greedy: the golden test needs determinism
             repetition_penalty=1.0,
             pad_token_id=self.tokenizer.pad_token_id,
-            eos_token_id=self.tokenizer.eos_token_id,
+            eos_token_id=list(self.stop_ids) or None,
         )
         with torch.inference_mode():
             output = self.model.generate(
@@ -362,9 +447,7 @@ class HFBaselineBackend:
         """
         generated = output[:, prompt_len:].tolist()
         for i, pending in enumerate(batch):
-            expected = count_output_tokens(
-                generated[i], self.tokenizer.eos_token_id, pending.request.max_tokens
-            )
+            expected = count_output_tokens(generated[i], self.stop_ids, pending.request.max_tokens)
             if expected != criteria.counts[i]:
                 logger.warning(
                     "request %s: streamed %d tokens but generate() produced %d. "

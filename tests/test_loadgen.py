@@ -18,6 +18,7 @@ from bench.loadgen import (
     ContextFilter,
     MockBackend,
     PromptRequest,
+    _run_one,
     apply_shared_prefix,
     build_result,
     collect_environment,
@@ -546,3 +547,31 @@ def test_environment_records_provenance_fields(monkeypatch):
     for key in ("git_commit", "git_dirty", "clocks_pinned", "driver", "gpu_clocks"):
         assert key in env
     assert env["clocks_pinned"] is False
+
+
+@pytest.mark.parametrize(
+    ("flag", "policy"), [([], "checkpoint_eos"), (["--ignore-eos"], "ignore_eos")]
+)
+def test_cli_records_the_stop_policy_and_transformers(tmp_path, flag, policy):
+    """Two runs that differ in stop policy did different work; the file must say which."""
+    from bench.loadgen import main
+
+    out = tmp_path / "r.json"
+    args = ["--backend", "mock", "--mode", "closed", "--num-requests", "2", "--max-tokens", "2"]
+    assert main([*args, "--mock-ttft", "0", "--mock-itl", "0", *flag, "--output", str(out)]) == 0
+    result = json.loads(out.read_text())
+    assert result["workload"]["stop_policy"] == policy
+    # Recorded even when absent (None): the HF baseline's behaviour depends on it.
+    assert "transformers" in result["environment"]
+
+
+def test_a_clean_empty_stream_is_a_completion():
+    """A first token that is a stop token streams nothing; that is not a failure."""
+
+    async def empty(_request):
+        return
+        yield  # pragma: no cover - makes this an async generator
+
+    record = asyncio.run(_run_one(empty, PromptRequest(prompt="p", max_tokens=4), arrival=0.0))
+    assert record.succeeded and record.output_tokens == 0
+    assert record.first_token is None and record.finish is not None

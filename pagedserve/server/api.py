@@ -113,7 +113,15 @@ class EngineRunner:
         self._task = None
 
     def submit(self, prompt_token_ids: list[int], sampling) -> tuple[Sequence, asyncio.Queue]:
-        sequence = self.engine.add_request(prompt_token_ids, sampling.max_tokens, sampling=sampling)
+        # The stop tokens travel explicitly: left to add_request's default they
+        # would always be the checkpoint's EOS set, and ignore_eos (an empty
+        # set) would be silently ignored.
+        sequence = self.engine.add_request(
+            prompt_token_ids,
+            sampling.max_tokens,
+            stop_token_ids=tuple(sampling.stop_token_ids),
+            sampling=sampling,
+        )
         queue: asyncio.Queue = asyncio.Queue()
         self._queues[sequence.seq_id] = queue
         self._delivered[sequence.seq_id] = 0
@@ -276,8 +284,15 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
         prompt_ids: list[int],
         sampling,
         stop_strings: tuple[str, ...],
-    ) -> tuple[str, str]:
-        """Run one request to completion, aborting if the client goes away."""
+    ) -> tuple[str, str, int]:
+        """Run one request to completion, aborting if the client goes away.
+
+        Returns the text, the finish reason, and how many tokens the engine
+        generated. The count comes from the sequence, not from re-tokenizing
+        the text: decoding drops special tokens and does not round-trip, so a
+        re-tokenized count undercounts exactly the outputs that run past an
+        end-of-turn token.
+        """
         sequence, queue = runner.submit(prompt_ids, sampling)
         pieces: list[str] = []
         reason = "length"
@@ -293,7 +308,7 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
                     break
         finally:
             await stream.aclose()
-        return "".join(pieces), reason
+        return "".join(pieces), reason, sequence.output_len
 
     async def _sse(
         request: Request,
@@ -301,6 +316,7 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
         sampling,
         stop_strings: tuple[str, ...],
         make_chunk,
+        include_usage: bool = False,
     ) -> AsyncIterator[str]:
         sequence, queue = runner.submit(prompt_ids, sampling)
         stream = stream_tokens(runner, sequence, queue, stop_strings)
@@ -313,6 +329,19 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
                     yield f"data: {json.dumps(make_chunk(delta, finish))}\n\n"
                 if finish is not None:
                     break
+            if include_usage:
+                # OpenAI's stream_options.include_usage: one last event, no
+                # choices, the true token count. A benchmark client counts SSE
+                # text events, which undercounts when tokens coalesce (a token
+                # ending mid-character waits for the next); this is what lets it
+                # check that rather than assume it.
+                usage = UsageInfo(
+                    prompt_tokens=len(prompt_ids),
+                    completion_tokens=sequence.output_len,
+                    total_tokens=len(prompt_ids) + sequence.output_len,
+                )
+                event = {**make_chunk("", None), "choices": [], "usage": usage.model_dump()}
+                yield f"data: {json.dumps(event)}\n\n"
             yield SSE_DONE
         finally:
             await stream.aclose()
@@ -345,7 +374,7 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
                 }
 
             return StreamingResponse(
-                _sse(request, prompt_ids, sampling, stops, chunk),
+                _sse(request, prompt_ids, sampling, stops, chunk, body.include_usage()),
                 media_type="text/event-stream",
             )
 
@@ -354,8 +383,8 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
         choices = []
         completion_tokens = 0
         for index in range(body.n):
-            text, reason = await _generate(request, prompt_ids, sampling, stops)
-            completion_tokens += len(tokenizer(text).input_ids) if text else 0
+            text, reason, generated = await _generate(request, prompt_ids, sampling, stops)
+            completion_tokens += generated
             choices.append(CompletionChoice(index=index, text=text, finish_reason=reason))
         return CompletionResponse(
             id=response_id,
@@ -394,15 +423,15 @@ def create_app(engine: LLMEngine, tokenizer: Any, *, model_name: str = "pagedser
                 }
 
             return StreamingResponse(
-                _sse(request, prompt_ids, sampling, stops, chunk),
+                _sse(request, prompt_ids, sampling, stops, chunk, body.include_usage()),
                 media_type="text/event-stream",
             )
 
         choices = []
         completion_tokens = 0
         for index in range(body.n):
-            text, reason = await _generate(request, prompt_ids, sampling, stops)
-            completion_tokens += len(tokenizer(text).input_ids) if text else 0
+            text, reason, generated = await _generate(request, prompt_ids, sampling, stops)
+            completion_tokens += generated
             choices.append(
                 ChatCompletionChoice(
                     index=index,

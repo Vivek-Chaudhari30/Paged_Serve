@@ -38,9 +38,10 @@ SWEEPS = ("arms", "block-size", "preemption", "prefix", "kernel", "chunked-prefi
 CONCURRENCY = (1, 2, 4, 8, 16, 32)
 BLOCK_SIZES = (1, 8, 16, 32, 64, 128)
 PREFIX_FRACTIONS = (0.0, 0.25, 0.5, 0.75, 0.9)
-# Long enough to span many 16-token blocks, short enough that the prefix is a
-# system prompt rather than the whole request. Matches explorer_job.sbatch.
-PREFIX_WORDS = 400
+# Long enough that the prefill a hit skips is visible next to a step's fixed
+# cost, short enough to leave a 2048 context room for the prompt (1200 words is
+# about 1.4k Qwen tokens). Matches explorer_job.sbatch; see its comment.
+PREFIX_WORDS = 1200
 # Recompute costs a prefill and swap costs two PCIe copies; both grow with the
 # sequence, at different rates. The crossover is a function of prompt length,
 # so prompt length is the axis. 1408 + PREEMPTION_MAX_TOKENS stays inside
@@ -272,6 +273,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--num-blocks", type=int, default=None)
     parser.add_argument(
+        "--max-num-seqs",
+        type=int,
+        default=None,
+        help="Engine sequence cap for every run; set it to the largest --concurrency, or "
+        "the top points measure the cap (loadgen's default is 32).",
+    )
+    parser.add_argument(
+        "--ignore-eos",
+        action="store_true",
+        help="Every run generates exactly --max-tokens (loadgen --ignore-eos).",
+    )
+    parser.add_argument(
         "--concurrency", type=int, nargs="+", default=list(CONCURRENCY), help="Concurrency grid."
     )
     parser.add_argument(
@@ -299,6 +312,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         base += ["--dataset", args.dataset]
     if args.num_blocks is not None:
         base += ["--num-blocks", str(args.num_blocks)]
+    if args.max_num_seqs is not None and args.sweep != "http":
+        # The http arm's cap belongs to the server it talks to, not to loadgen.
+        base += ["--max-num-seqs", str(args.max_num_seqs)]
+    if args.ignore_eos:
+        base += ["--ignore-eos"]
     if args.sweep == "http":
         base += ["--base-url", args.base_url]
     base += shlex.split(args.extra)

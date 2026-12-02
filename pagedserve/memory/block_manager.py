@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import Enum
 
 from pagedserve.memory.block import BlockTable, PhysicalBlock
@@ -134,12 +134,62 @@ class BlockManager:
 
     @property
     def num_used_blocks(self) -> int:
-        return self.num_blocks - len(self.free_blocks)
+        """Blocks referenced by at least one sequence.
+
+        The complement of ``num_free_blocks``, so the two always partition the
+        cache. A cached block nobody references is reclaimable and therefore
+        not in use. Counting it as used (``num_blocks - len(free_blocks)``)
+        made every reclaimable block look held: with the prefix cache on and
+        no eviction pressure, "used" climbed towards every block ever touched,
+        and the A6000 run 2 reported a cache-on KV utilization far below the
+        cache-off one on a workload with zero cache hits.
+        """
+        return self.num_blocks - self.num_free_blocks
 
     @property
     def utilization(self) -> float:
         """Fraction of blocks currently held by some sequence."""
         return self.num_used_blocks / self.num_blocks
+
+    def held_slot_utilization(self, num_computed: Mapping[int, int]) -> float | None:
+        """Live token slots over the slots of the blocks held, each slot counted once.
+
+        ``num_computed`` maps every sequence that holds blocks to how many of
+        its tokens have KV in the cache. A holder left out is treated as full,
+        so pass all of them (the scheduler's running list, finished-but-not-yet-
+        retired sequences included).
+
+        Summing tokens per sequence double-counts a shared prefix: two requests
+        on one 400-token system prompt hold its blocks once and its tokens
+        twice, so that ratio exceeds 1 exactly when the cache is working. This
+        counts the empty slots instead. A full block has none, and only full
+        blocks are ever shared through the prefix cache, so each sequence's
+        empty slots are its own. The exception is ``fork()``, which shares a
+        whole table, partial last block included; tables ending in the same
+        physical block are counted once.
+
+        O(holders), not O(blocks): it runs once per engine step.
+
+        Returns:
+            The ratio in ``[0, 1]``, or ``None`` when no block is held.
+        """
+        held = self.num_used_blocks
+        if held <= 0:
+            return None
+        capacity = held * self.block_size
+        empty = 0
+        last_blocks: set[int] = set()
+        for seq_id, computed in num_computed.items():
+            table = self.block_tables.get(seq_id)
+            if table is None or len(table) == 0:
+                continue
+            last = table.blocks[-1]
+            if last in last_blocks:
+                continue
+            last_blocks.add(last)
+            slots = len(table) * self.block_size
+            empty += slots - min(max(computed, 0), slots)
+        return max(0.0, capacity - empty) / capacity
 
     # ---- allocation -----------------------------------------------------
 

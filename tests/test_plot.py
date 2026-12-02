@@ -226,6 +226,24 @@ def test_infer_arm_ps_paged_via_steps_equals_batches() -> None:
     assert _infer_arm(result) == "ps-paged"
 
 
+@pytest.mark.parametrize(("static", "arm"), [(True, "ps-paged"), (False, "ps-continuous")])
+def test_infer_arm_static_batching_flag_beats_step_heuristic(static: bool, arm: str) -> None:
+    # The recorded flag wins even when the step counts point the other way.
+    steps = 400 if static else 4
+    result = {
+        "config": {
+            "backend": "pagedserve",
+            "engine": {
+                "attn_backend": "gather",
+                "model": "m",
+                "scheduler": {"static_batching": static},
+            },
+        },
+        "workload": {"scheduler": {"steps": steps}, "batching": {"num_batches": 4}},
+    }
+    assert _infer_arm(result) == arm
+
+
 def test_infer_arm_unknown_backend_returns_none() -> None:
     result = {"config": {"backend": "frobnosticator"}, "workload": {}}
     assert _infer_arm(result) is None
@@ -702,3 +720,67 @@ def test_kernel_microbench_chart_and_skip_from_run_records(tmp_path: Path) -> No
     out = tmp_path / "out"
     run(rdir, out)
     assert (out / _hw_safe(_GPU, "kernel", "microbench") / "kernel_microbench_b8_bs16.png").exists()
+
+
+def test_kv_chart_leaves_cache_on_runs_out_of_the_band(tmp_path: Path) -> None:
+    """Run 2's cache-on files carry a wrong utilization and an untagged sweep.
+
+    They reached the paged band through the job's prefix section, which wrote no
+    workload.sweep; the chart must exclude them on the cache flag itself.
+    """
+    from bench import plot as plot_mod
+
+    rdir = tmp_path / "results"
+    rdir.mkdir()
+    _write(rdir, "off.json", _make_result(arm="ps-continuous", kv_utilization=0.95))
+    _write(
+        rdir,
+        "on.json",
+        _make_result(arm="ps-continuous", kv_utilization=0.08, prefix_cache={"hit_rate": 0.0}),
+    )
+    recs = [r for r in (_parse_result(p) for p in sorted(rdir.glob("*.json"))) if r]
+    seen: list[list[float]] = []
+    original = plot_mod._median_band
+
+    def spy(ys_by_x):
+        seen.append([v for vals in ys_by_x.values() for v in vals])
+        return original(ys_by_x)
+
+    plot_mod._median_band = spy
+    try:
+        assert plot_mod.plot_kv_utilization(recs, tmp_path, "hw")
+    finally:
+        plot_mod._median_band = original
+    assert seen == [[0.95]]
+
+
+def test_prefill_work_chart_from_step_stats(tmp_path: Path) -> None:
+    from bench.plot import plot_prefill_work_vs_prefix_fraction
+
+    rdir = tmp_path / "results"
+    rdir.mkdir()
+    for frac in (0.0, 0.5, 0.9):
+        for cache in (False, True):
+            data = _make_result(
+                arm="ps-continuous", prefix_cache={"hit_rate": frac} if cache else None
+            )
+            data["workload"]["shared_prefix"] = {"words": 1200, "realised_fraction": frac}
+            data["workload"]["step_stats"] = {
+                "prefill_tokens_per_request": 500.0 * (1 - frac if cache else 1),
+                "prefill_step_seconds_per_request": 0.02,
+            }
+            _write(rdir, f"f{frac}_{cache}.json", data)
+    recs = [r for r in (_parse_result(p) for p in sorted(rdir.glob("*.json"))) if r]
+    assert all(r.prefill_tokens_per_request is not None for r in recs)
+    assert plot_prefill_work_vs_prefix_fraction(recs, tmp_path, "hw")
+    assert (tmp_path / "prefill_work_vs_prefix_fraction.png").exists()
+
+
+def test_prefill_work_chart_skips_files_without_step_stats(tmp_path: Path) -> None:
+    from bench.plot import plot_prefill_work_vs_prefix_fraction
+
+    data = _make_result(arm="ps-continuous")
+    data["workload"]["shared_prefix"] = {"words": 400, "realised_fraction": 0.5}
+    rec = _parse_result(_write(tmp_path, "r.json", data))
+    assert rec is not None
+    assert not plot_prefill_work_vs_prefix_fraction([rec], tmp_path, "hw")

@@ -167,6 +167,59 @@ class TestPagedServeBackend:
         assert stats["samples"] > 0
         assert 0.0 < stats["mean_utilization"] <= stats["peak_utilization"] <= 1.0
 
+    def test_a_cache_with_no_hits_does_not_change_kv_utilization(self, tiny_model):
+        """The A6000 run 2 symptom, end to end.
+
+        Prompts that share no first block cannot hit, so turning the cache on
+        changes nothing the engine does -- only which list a released block
+        lands on. Run 2 read a fraction of the cache-off utilization here,
+        because reclaimable blocks were counted as held.
+        """
+        # 20 tokens fill two 8-token blocks, so each request seals blocks that
+        # are then released into the LRU pool rather than the free list.
+        requests = [
+            PromptRequest(
+                prompt=f"p{i}",
+                max_tokens=4,
+                prompt_tokens=20,
+                prompt_token_ids=tuple([4 + i] + [4 + (j % 12) for j in range(19)]),
+            )
+            for i in range(4)
+        ]
+
+        def measure(enable_prefix_caching: bool) -> dict:
+            engine = LLMEngine.from_pretrained(
+                tiny_model,
+                device="cpu",
+                dtype="float32",
+                cache=CacheConfig(
+                    max_seq_len=128,
+                    max_num_seqs=8,
+                    block_size=8,
+                    num_blocks_override=64,
+                    enable_prefix_caching=enable_prefix_caching,
+                ),
+                scheduler=SchedulerConfig(max_num_batched_tokens=512, max_num_seqs=8),
+                attn_backend="gather",
+                debug_invariants=True,
+            )
+            backend = PagedServeBackend(engine)
+            # One at a time: each request's blocks are released before the next.
+            asyncio.run(run_closed_loop(backend, requests, concurrency=1))
+            asyncio.run(backend.aclose())
+            if enable_prefix_caching:
+                cache = engine.prefix_cache_stats()
+                assert cache is not None and cache["hits"] == 0
+                assert engine.block_manager.prefix_cache.num_reclaimable > 0
+            stats = backend.kv_stats()
+            assert stats is not None
+            return stats
+
+        off, on = measure(False), measure(True)
+        assert on["samples"] == off["samples"]
+        assert on["mean_utilization"] == pytest.approx(off["mean_utilization"])
+        assert on["peak_utilization"] == pytest.approx(off["peak_utilization"])
+
 
 class TestStaticEngineBackend:
     def test_batches_and_completes(self, tiny_model):
@@ -282,3 +335,81 @@ class TestOversizedRequestsFailAlone:
         with pytest.raises(ValueError, match="at least one token"):
             engine.add_request([], max_tokens=4)
         assert engine.scheduler.num_unfinished == 0
+
+
+class TestRunConfiguration:
+    """What the A6000 run 2 got wrong about its own configuration."""
+
+    def test_a_static_arm_wider_than_the_engine_cap_refuses_to_start(self, tiny_model):
+        """Run 2's c64 static arms failed every request in every batch.
+
+        generate() refuses a batch over max_num_seqs, so a static arm with a
+        wider batch can produce nothing but failures; it must stop before it
+        writes a result file.
+        """
+        engine = build_engine(tiny_model)  # max_num_seqs=8
+        with pytest.raises(ValueError, match="max-num-seqs"):
+            StaticEngineBackend(engine, max_batch_size=16)
+        StaticEngineBackend(engine, max_batch_size=8)
+
+    @pytest.mark.parametrize("static", [False, True])
+    def test_ignore_eos_generates_exactly_max_tokens(self, tiny_model, static):
+        engine = build_engine(tiny_model)
+        backend = (
+            StaticEngineBackend(engine, max_batch_size=4, ignore_eos=True)
+            if static
+            else PagedServeBackend(engine, ignore_eos=True)
+        )
+        records = asyncio.run(run_closed_loop(backend, prompts(4, max_tokens=7), concurrency=4))
+        asyncio.run(backend.aclose())
+        assert [r.output_tokens for r in records] == [7, 7, 7, 7]
+
+
+class TestStepStats:
+    """The prefix experiment's direct evidence: prefill the engine actually did."""
+
+    def run(self, tiny_model, *, enable_prefix_caching: bool):
+        # Two full 8-token blocks of shared prefix, then a private suffix, so a
+        # hit saves exactly the prefix and never hits the allocator's hold-back.
+        shared = [4 + (j % 12) for j in range(16)]
+        requests = [
+            PromptRequest(
+                prompt=f"p{i}",
+                max_tokens=3,
+                prompt_tokens=21,
+                prompt_token_ids=tuple(shared + [4 + i, 5, 6, 7, 8]),
+            )
+            for i in range(4)
+        ]
+        engine = LLMEngine.from_pretrained(
+            tiny_model,
+            device="cpu",
+            dtype="float32",
+            cache=CacheConfig(
+                max_seq_len=128,
+                max_num_seqs=8,
+                block_size=8,
+                num_blocks_override=64,
+                enable_prefix_caching=enable_prefix_caching,
+            ),
+            scheduler=SchedulerConfig(max_num_batched_tokens=512, max_num_seqs=8),
+            attn_backend="gather",
+            debug_invariants=True,
+        )
+        backend = PagedServeBackend(engine)
+        # Staggered: reuse is only ever from an earlier request's sealed blocks.
+        asyncio.run(run_closed_loop(backend, requests, concurrency=1))
+        asyncio.run(backend.aclose())
+        return backend.step_stats(), engine.prefix_cache_stats()
+
+    def test_prefill_saved_equals_what_the_cache_says_it_saved(self, tiny_model):
+        off, _ = self.run(tiny_model, enable_prefix_caching=False)
+        on, cache = self.run(tiny_model, enable_prefix_caching=True)
+        assert off["prefill_tokens_computed"] == 4 * 21
+        assert cache["tokens_saved"] == 3 * 16  # every request after the first
+        assert (
+            off["prefill_tokens_computed"] - on["prefill_tokens_computed"] == cache["tokens_saved"]
+        )
+        assert on["prefill_tokens_per_request"] == pytest.approx(on["prefill_tokens_computed"] / 4)
+        assert on["prefill_steps"] == off["prefill_steps"] == 4
+        assert on["prefill_step_seconds"] > 0 and on["decode_only_step_p50"] is not None

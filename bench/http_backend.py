@@ -64,6 +64,10 @@ class HTTPBackendConfig:
     # vLLM's stream_options.include_usage: a final event with the true token
     # count. Servers that do not know the field ignore it.
     include_usage: bool = True
+    # vLLM's ignore_eos extension, which PagedServe's server also accepts:
+    # generate exactly max_tokens whatever the model samples. Sent only when
+    # set, so a run without it sends the request it always did.
+    ignore_eos: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -192,6 +196,8 @@ class OpenAIHTTPBackend:
         }
         if self.config.include_usage:
             body["stream_options"] = {"include_usage": True}
+        if self.config.ignore_eos:
+            body["ignore_eos"] = True
         if self.config.endpoint == "completions":
             body["prompt"] = request.prompt
         else:
@@ -224,10 +230,16 @@ class OpenAIHTTPBackend:
                 raise HTTPError(f"HTTP {status}: {bytes(error[:500]).decode('utf-8', 'replace')}")
 
             buffer = bytearray()
+            events = 0  # local: one backend instance serves every concurrent request
             while True:
                 chunk = await asyncio.wait_for(stream.read(), timeout=self.config.timeout)
                 if not chunk:
-                    return
+                    # The body ended without the terminator: the server died or
+                    # the connection dropped mid-stream. Returning here would
+                    # score a truncated response as a clean completion -- and,
+                    # since a zero-token completion is a success, a server that
+                    # crashed before its first token as a perfect one.
+                    raise HTTPError(f"stream ended without [DONE] after {events} text events")
                 buffer += chunk
                 for data in parse_sse_events(buffer):
                     if data.strip() == "[DONE]":
@@ -235,6 +247,7 @@ class OpenAIHTTPBackend:
                     text = self._text_of(json.loads(data))
                     if text:
                         self.num_events += 1
+                        events += 1
                         yield text
         finally:
             writer.close()

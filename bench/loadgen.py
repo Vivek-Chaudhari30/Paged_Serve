@@ -205,15 +205,24 @@ async def _run_one(
         raise
     except Exception as exc:  # noqa: BLE001 - the failure is data, not an event
         error = f"{type(exc).__name__}: {exc}"
+    ended = time.perf_counter()
 
-    completed = error is None and bool(token_times)
+    # A clean end is a completion even with no tokens: a first token that is a
+    # stop token streams no text over HTTP. error is the failure signal; see
+    # RequestRecord.succeeded.
+    completed = error is None
+    if completed:
+        # The last token's timestamp, so E2E and the token stream agree; for a
+        # zero-token completion, the moment the stream closed.
+        finish: float | None = token_times[-1] if token_times else ended
+    else:
+        # A request that died mid-stream has no finish at all.
+        finish = None
     return RequestRecord(
         arrival=arrival,
         first_token=token_times[0] if token_times else None,
         tokens=token_times,
-        # finish is the last token's timestamp, so E2E and the token stream
-        # agree. A request that died mid-stream has no finish at all.
-        finish=token_times[-1] if completed else None,
+        finish=finish,
         prompt_tokens=request.prompt_tokens,
         output_tokens=len(token_times),
         error=error,
@@ -349,6 +358,10 @@ def collect_environment() -> dict[str, Any]:
         "platform": platform.platform(),
         "python": platform.python_version(),
         "torch": None,
+        # The HF baseline's behaviour depends on it: generate() merges the
+        # checkpoint's generation config into the caller's by a rule that has
+        # changed across releases. Run 2 did not record it.
+        "transformers": _module_version("transformers"),
         "cuda": None,
         "driver": None,
         "gpu": None,
@@ -376,6 +389,16 @@ def collect_environment() -> dict[str, Any]:
             }
         env["extension"] = _extension_state()
     return env
+
+
+def _module_version(name: str) -> str | None:
+    """A package's version without importing it, or ``None`` if absent."""
+    from importlib import metadata
+
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def _env_flag(name: str) -> bool | None:
@@ -752,6 +775,7 @@ def _build_backend(name: str, args: argparse.Namespace) -> BackendFn:
             # modes share a single timing path and stay comparable.
             max_batch_size=1 if args.baseline_mode == "sequential" else args.concurrency,
             batch_timeout=args.batch_timeout,
+            ignore_eos=args.ignore_eos,
         )
         model, tokenizer = load_model_and_tokenizer(config)
         return HFBaselineBackend(model, tokenizer, config)
@@ -807,9 +831,22 @@ def _build_backend(name: str, args: argparse.Namespace) -> BackendFn:
         # paged-without-scheduling comparison; the contiguous backend cannot do
         # continuous batching at all, since its whole layout assumes lockstep.
         if args.no_paging or args.static_batching:
-            backend = StaticEngineBackend(engine, max_batch_size=args.concurrency or 1)
+            backend = StaticEngineBackend(
+                engine, max_batch_size=args.concurrency or 1, ignore_eos=args.ignore_eos
+            )
         else:
-            backend = PagedServeBackend(engine)
+            if args.mode == "closed" and args.concurrency > args.max_num_seqs:
+                # Not an error: the extra requests queue, which is what an
+                # engine does. But the run then measures the cap, not the
+                # concurrency on its label -- the A6000 run 2's c64 points.
+                logger.warning(
+                    "concurrency %d exceeds --max-num-seqs %d: at most %d sequences run "
+                    "and the rest queue, so TTFT includes that wait",
+                    args.concurrency,
+                    args.max_num_seqs,
+                    args.max_num_seqs,
+                )
+            backend = PagedServeBackend(engine, ignore_eos=args.ignore_eos)
         # The engine speaks token ids, so the run needs a tokenizer for the
         # pre-pass. Attached here so _main_async finds it the same way it finds
         # the HuggingFace baseline's.
@@ -832,6 +869,7 @@ def _build_backend(name: str, args: argparse.Namespace) -> BackendFn:
                 base_url=args.base_url,
                 model=args.served_model_name or args.model,
                 endpoint=args.http_endpoint,
+                ignore_eos=args.ignore_eos,
             )
         )
         # Optional: only for counting prompt tokens. The request carries text,
@@ -892,6 +930,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-requests", type=int, default=64)
     parser.add_argument("--duration", type=float, default=None, help="Stop issuing after N sec.")
     parser.add_argument("--max-tokens", type=int, default=64)
+    parser.add_argument(
+        "--ignore-eos",
+        action="store_true",
+        help="Generate exactly --max-tokens per request on every backend, never stopping on "
+        "a stop token (vLLM's ignore_eos). Equal work across arms whose numerics sample "
+        "different tokens. Recorded as workload.stop_policy.",
+    )
     parser.add_argument("--seed", type=int, default=0, help="Seeds the arrival process.")
     parser.add_argument("--dataset", default=None, help="Path to a ShareGPT-format JSON file.")
     parser.add_argument("--warmup-requests", type=int, default=0)
@@ -1124,6 +1169,9 @@ async def _main_async(args: argparse.Namespace) -> dict[str, Any]:
         "num_requests": len(records),
         "max_tokens": args.max_tokens,
         "seed": args.seed,
+        # Whether output length was the model's choice or fixed at max_tokens.
+        # Two runs that differ here did different amounts of work.
+        "stop_policy": "ignore_eos" if args.ignore_eos else "checkpoint_eos",
     }
     if lag is not None:
         workload["dispatch_lag"] = lag.to_dict()
@@ -1163,6 +1211,11 @@ async def _main_async(args: argparse.Namespace) -> dict[str, Any]:
         # How tokens were counted over HTTP: SSE text events, against the
         # server's own usage count when it reports one.
         workload["http"] = http_stats()
+
+    step_stats = getattr(backend, "step_stats", None)
+    if callable(step_stats) and (steps := step_stats()) is not None:
+        # The prefix experiment's direct evidence: prefill the engine did.
+        workload["step_stats"] = steps
 
     kv_stats = getattr(backend, "kv_stats", None)
     if callable(kv_stats) and (stats := kv_stats()) is not None:

@@ -623,8 +623,36 @@ class TestPrefixCaching:
         "Who wrote Hamlet?",
     ]
 
+    @pytest.fixture(
+        autouse=True,
+        params=[
+            pytest.param(("gather", "v2", False), id="gather"),
+            pytest.param(
+                ("cuda", "v2", False), id="cuda-v2", marks=[pytest.mark.gpu, pytest.mark.cuda_ext]
+            ),
+            pytest.param(
+                ("cuda", "v2", True),
+                id="cuda-v2-graphs",
+                marks=[pytest.mark.gpu, pytest.mark.cuda_ext],
+            ),
+        ],
+    )
+    def kernel_config(self, request):
+        """Every configuration a prefix-caching benchmark arm runs on.
+
+        The gather oracle alone left the cuda backend's cached path untested,
+        and that is the one benchmarks use: a cache hit means a prefill whose
+        context is KV written by earlier requests through reshape_and_cache,
+        and a decode kernel (eager or graph-replayed) reading blocks it did
+        not write. The A6000 run 2 prefix arm ran on cuda v2 without this.
+        """
+        backend, kernel, graphs = request.param
+        if backend == "cuda":
+            _require_cuda_extension()
+        self.attn_backend, self.kernel, self.graphs = backend, kernel, graphs
+
     def engine(self, model_path, *, enabled, num_blocks=512):
-        return LLMEngine.from_pretrained(
+        engine = LLMEngine.from_pretrained(
             model_path,
             device=TEST_DEVICE,
             dtype=TEST_DTYPE,
@@ -634,10 +662,14 @@ class TestPrefixCaching:
                 block_size=16,
                 num_blocks_override=num_blocks,
             ),
-            attn_backend="gather",
+            attn_backend=self.attn_backend,
             enable_prefix_caching=enabled,
             debug_invariants=True,
+            enable_cuda_graphs=self.graphs,
+            paged_attention_kernel=self.kernel,
         )
+        assert engine.config.attn_backend == self.attn_backend, "the cuda arm became gather"
+        return engine
 
     def staggered(self, engine, prompt_ids, max_tokens=8):
         """Run requests one after another, so earlier blocks are sealed first.

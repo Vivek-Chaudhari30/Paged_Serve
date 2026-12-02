@@ -97,6 +97,21 @@ CONCURRENCIES="${CONCURRENCIES:-1 2 4 8 16 32 64}"
 RATES="${RATES:-1 2 4 6 8 12 16}"
 NUM_REQUESTS="${NUM_REQUESTS:-256}"
 MAX_TOKENS="${MAX_TOKENS:-128}"
+# The engine's sequence cap, for every engine arm, every sweep and both HTTP
+# servers. It defaults to the largest concurrency swept: below that, a static
+# arm cannot form its batch at all (generate() refuses one wider than the cap)
+# and a continuous arm silently runs the cap while the rest queue. The A6000
+# run 2 left it at loadgen's default of 32 under CONCURRENCIES up to 64, so its
+# c64 static arms failed every request and its c64 continuous points measured
+# 32 sequences against a 64-wide HF batch.
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-$(printf '%s\n' ${CONCURRENCIES} | sort -n | tail -1)}"
+# 1: every arm generates exactly MAX_TOKENS, never stopping on EOS (vLLM's
+# ignore_eos; the HF baseline, the engine and PagedServe's server honour it
+# too). Equal work on every arm, independent of where each implementation's
+# numerics happen to sample a stop token. It changes the workload, so a run
+# with it is a new result set: never compare its files with one without it.
+# Recorded per file as workload.stop_policy.
+IGNORE_EOS="${IGNORE_EOS:-0}"
 WARMUP_REQUESTS="${WARMUP_REQUESTS:-32}"
 REPEATS="${REPEATS:-3}"
 # Which blocks of work to run. Trim this when the allocation is short: the
@@ -118,7 +133,7 @@ ABLATION_SWEEPS="${ABLATION_SWEEPS:-block-size preemption kernel chunked-prefill
 HTTP_PORT="${HTTP_PORT:-8011}"
 HTTP_DTYPE="${HTTP_DTYPE:-bfloat16}"
 HTTP_MAX_SEQ_LEN="${HTTP_MAX_SEQ_LEN:-2048}"
-HTTP_MAX_NUM_SEQS="${HTTP_MAX_NUM_SEQS:-32}"
+HTTP_MAX_NUM_SEQS="${HTTP_MAX_NUM_SEQS:-${MAX_NUM_SEQS}}"
 # PagedServe's server against vLLM is best configuration against best
 # configuration: vLLM captures CUDA graphs by default, so PagedServe does too.
 # Set PS_SERVER_EXTRA= (empty) for the eager server.
@@ -135,7 +150,22 @@ VLLM_VERSION="${VLLM_VERSION:-}"
 # match. Flag spellings move between vLLM releases: if the server refuses to
 # start, adjust this rather than the comparison.
 VLLM_EXTRA_ARGS="${VLLM_EXTRA_ARGS:---no-enable-prefix-caching}"
-PREFIX_WORDS="${PREFIX_WORDS:-400}"
+# Long enough that the prefill a hit skips is visible next to a step's fixed
+# cost. The A6000 run 2 used 400 words (471 Qwen tokens): a 96.9% hit rate,
+# and TTFT and throughput identical with the cache on and off, because a few
+# hundred tokens of prefill on a 0.5B model is lost in the eager step time.
+# 1200 words is 1413 tokens; with MAX_TOKENS 128 that leaves about 500 tokens of
+# a 2048 context for the ShareGPT prompt (the context filter reserves the
+# prefix for every fraction alike, so the prompt pool is the same across the
+# sweep). Each file also records workload.step_stats: the prefill tokens the
+# engine computed and the time of the steps that carried them, which is the
+# saving itself rather than its echo in TTFT.
+PREFIX_WORDS="${PREFIX_WORDS:-1200}"
+# Extra loadgen flags for the prefix arms only. Empty runs them eager, as in
+# run 2. PREFIX_EXTRA=--enable-cuda-graphs shrinks the decode steps a prefill
+# waits behind, so TTFT tracks prefill more closely -- use it only after
+# TestPrefixCaching[cuda-v2-graphs] has passed on that machine's GPU.
+PREFIX_EXTRA="${PREFIX_EXTRA:-}"
 # Below saturation on purpose. Past the knee TTFT is queueing delay, and a
 # prefix cache that saves prefill time cannot move it: the shakedown ran at 8
 # req/s, hit 97% of lookups, and showed no TTFT change at all.
@@ -296,6 +326,11 @@ run_cmd mkdir -p "${RESULT_DIR}"
     echo "git_dirty=$([ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] && echo true || echo false)"
     echo "ps_server_extra=${PS_SERVER_EXTRA}"
     echo "prefix_rate=${PREFIX_RATE}"
+    echo "prefix_words=${PREFIX_WORDS}"
+    echo "prefix_extra=${PREFIX_EXTRA}"
+    echo "max_num_seqs=${MAX_NUM_SEQS}"
+    echo "http_max_num_seqs=${HTTP_MAX_NUM_SEQS}"
+    echo "ignore_eos=${IGNORE_EOS}"
 } > "${RESULT_DIR}/run_notes.txt"
 if [ "${DRY_RUN}" != "1" ] && [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     echo "WARNING: uncommitted changes to tracked files. These results come from code that"
@@ -334,6 +369,11 @@ LOADGEN=(python -m bench.loadgen)
 COMMON=(--model "${MODEL}" --dataset "${DATASET}"
         --num-requests "${NUM_REQUESTS}" --max-tokens "${MAX_TOKENS}"
         --warmup-requests "${WARMUP_REQUESTS}")
+# Engine arms only: the HF baseline has no sequence cap to set.
+ENGINE_COMMON=(--max-num-seqs "${MAX_NUM_SEQS}")
+if [ "${IGNORE_EOS}" = "1" ]; then
+    COMMON+=(--ignore-eos)
+fi
 if [ -n "${NUM_BLOCKS}" ]; then
     COMMON+=(--num-blocks "${NUM_BLOCKS}")
 fi
@@ -398,6 +438,7 @@ if has_section arms; then
                 echo "--- pagedserve/${arm} concurrency=${c} run=${run}"
                 run_cmd "${LOADGEN[@]}" --backend pagedserve ${ARM_FLAGS[@]+"${ARM_FLAGS[@]}"} \
                     --mode closed --concurrency "${c}" --seed "${run}" "${COMMON[@]}" \
+                    "${ENGINE_COMMON[@]}" \
                     --output "${RESULT_DIR}/ps-${arm}-c${c}-run${run}.json" \
                     || echo "FAILED: ps-${arm}-c${c}-run${run} (continuing)"
             done
@@ -421,11 +462,13 @@ if has_section prefix; then
                 # the same step have no computed KV to share, so a closed-loop
                 # burst reports a 0% hit rate and that is correct behaviour, not
                 # a broken cache.
+                # shellcheck disable=SC2086
                 run_cmd "${LOADGEN[@]}" --backend pagedserve ${CACHE_FLAGS[@]+"${CACHE_FLAGS[@]}"} \
                     --mode poisson --rate "${PREFIX_RATE}" --seed "${run}" \
                     --shared-prefix-words "${PREFIX_WORDS}" \
                     --shared-prefix-fraction "${frac}" \
-                    "${COMMON[@]}" \
+                    --sweep prefix --arm ps-continuous ${PREFIX_EXTRA} \
+                    "${COMMON[@]}" "${ENGINE_COMMON[@]}" \
                     --output "${RESULT_DIR}/prefix-f${frac}-${cache}-run${run}.json" \
                     || echo "FAILED: prefix-f${frac}-${cache}-run${run} (continuing)"
             done
@@ -444,6 +487,7 @@ if has_section poisson; then
             echo "--- poisson rate=${rate} run=${run}"
             run_cmd "${LOADGEN[@]}" --backend pagedserve \
                 --mode poisson --rate "${rate}" --seed "${run}" "${COMMON[@]}" \
+                "${ENGINE_COMMON[@]}" \
                 --output "${RESULT_DIR}/ps-poisson-r${rate}-run${run}.json" \
                 || echo "FAILED: ps-poisson-r${rate}-run${run} (continuing)"
         done
@@ -469,9 +513,13 @@ if has_section ablations; then
     # with its name, so bench/plot.py keeps them out of the concurrency charts.
     SWEEP_COMMON=(--model "${MODEL}" --dataset "${DATASET}"
                   --num-requests "${NUM_REQUESTS}" --max-tokens "${MAX_TOKENS}"
-                  --warmup-requests "${WARMUP_REQUESTS}" --repeats "${REPEATS}")
+                  --warmup-requests "${WARMUP_REQUESTS}" --repeats "${REPEATS}"
+                  --max-num-seqs "${MAX_NUM_SEQS}")
     if [ -n "${NUM_BLOCKS}" ]; then
         SWEEP_COMMON+=(--num-blocks "${NUM_BLOCKS}")
+    fi
+    if [ "${IGNORE_EOS}" = "1" ]; then
+        SWEEP_COMMON+=(--ignore-eos)
     fi
     if [ -n "${DEVICE:-}" ]; then
         SWEEP_COMMON+=(--extra "--device ${DEVICE}")
@@ -536,6 +584,7 @@ http_sweep() {
         --num-requests "${NUM_REQUESTS}" --max-tokens "${MAX_TOKENS}" \
         --warmup-requests "${WARMUP_REQUESTS}" --repeats "${REPEATS}" \
         --concurrency ${CONCURRENCIES} --base-url "http://127.0.0.1:${HTTP_PORT}/v1" \
+        ${HTTP_IGNORE_EOS} \
         --http-arm "${arm}" --out "${RESULT_DIR}/http/${arm}" \
         || echo "FAILED: some ${arm} runs (continuing)"
     if [ "${DRY_RUN}" != "1" ]; then
@@ -546,6 +595,8 @@ http_sweep() {
 }
 
 if has_section http; then
+    HTTP_IGNORE_EOS=""
+    [ "${IGNORE_EOS}" = "1" ] && HTTP_IGNORE_EOS="--ignore-eos"
     echo "==> http: PagedServe server"
     run_cmd mkdir -p "${RESULT_DIR}/http"
     PS_SERVER=(python -m pagedserve.server --model "${MODEL}" --port "${HTTP_PORT}"

@@ -107,6 +107,36 @@ class TestProtocol:
         assert (params.max_tokens, params.n, params.seed) == (32, 3, 5)
 
 
+class TestIgnoreEos:
+    """vLLM's ignore_eos, so one benchmark client can ask both servers for equal work."""
+
+    def test_drops_only_the_stop_tokens(self):
+        params = CompletionRequest(
+            model="m", prompt="hi", ignore_eos=True, stop=["\n"]
+        ).to_sampling_params(stop_token_ids=(1, 2))
+        assert params.stop_token_ids == ()
+        assert params.stop_strings == ("\n",)
+        default = CompletionRequest(model="m", prompt="hi")
+        assert default.to_sampling_params(stop_token_ids=(1, 2)).stop_token_ids == (1, 2)
+
+    def test_generates_past_the_end_of_turn(self, served):
+        client, _ = served
+        payload = {
+            "model": "test-model",
+            "messages": [{"role": "user", "content": "Say hi"}],
+            "max_tokens": 48,
+            "temperature": 0,
+        }
+        stopped = client.post("/v1/chat/completions", json=payload).json()
+        # The premise: a short reply ends on <|im_end|> long before the cap.
+        assert stopped["usage"]["completion_tokens"] < 48
+        assert stopped["choices"][0]["finish_reason"] == "stop"
+
+        forced = client.post("/v1/chat/completions", json={**payload, "ignore_eos": True}).json()
+        assert forced["usage"]["completion_tokens"] == 48
+        assert forced["choices"][0]["finish_reason"] == "length"
+
+
 class TestEndpoints:
     def test_health_reports_block_accounting(self, served):
         client, _ = served
@@ -429,3 +459,48 @@ class TestOversizedRequests:
             json={"model": "test-model", "prompt": "The capital of France is", "max_tokens": 4},
         )
         assert ok.status_code == 200
+
+
+class TestUsage:
+    def test_counts_generated_tokens_not_retokenized_text(self, served):
+        """Decoding drops special tokens, so re-tokenizing the text undercounts.
+
+        Forced past <|im_end|>, the output carries end-of-turn tokens that the
+        decoded text does not; the usage block must still say max_tokens.
+        """
+        client, _ = served
+        body = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "test-model",
+                "messages": [{"role": "user", "content": "Say hi"}],
+                "max_tokens": 48,
+                "temperature": 0,
+                "ignore_eos": True,
+            },
+        ).json()
+        assert body["usage"]["completion_tokens"] == 48
+
+    def test_streams_a_usage_event_when_asked(self, served):
+        client, _ = served
+        payload = {
+            "model": "test-model",
+            "prompt": "The capital of France is",
+            "max_tokens": 6,
+            "temperature": 0,
+            "stream": True,
+            "ignore_eos": True,
+        }
+        events = [
+            line[6:]
+            for line in client.post(
+                "/v1/completions", json={**payload, "stream_options": {"include_usage": True}}
+            ).text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events[-1] == "[DONE]"
+        usage = json.loads(events[-2])
+        assert usage["choices"] == [] and usage["usage"]["completion_tokens"] == 6
+
+        plain = client.post("/v1/completions", json=payload).text
+        assert '"usage"' not in plain

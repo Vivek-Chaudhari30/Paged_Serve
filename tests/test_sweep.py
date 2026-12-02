@@ -148,3 +148,24 @@ def test_dry_run_prints_and_writes_nothing(tmp_path: Path, capsys):
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == len(BLOCK_SIZES)
     assert not out.exists()
+
+
+def test_max_num_seqs_and_ignore_eos_reach_every_engine_run(tmp_path: Path, capsys):
+    """Run 2 swept concurrency to 64 under loadgen's default cap of 32."""
+    import shlex
+
+    argv = ["arms", "--model", "m", "--out", str(tmp_path / "o"), "--repeats", "1"]
+    argv += ["--concurrency", "32", "64", "--max-num-seqs", "64", "--ignore-eos", "--dry-run"]
+    assert main(argv) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 6
+    for line in lines:
+        args = loadgen.build_parser().parse_args(shlex.split(line)[3:])
+        assert args.max_num_seqs == 64
+        assert args.ignore_eos
+
+
+def test_the_http_sweep_leaves_the_cap_to_the_server(tmp_path: Path, capsys):
+    argv = ["http", "--model", "m", "--out", str(tmp_path / "o"), "--repeats", "1"]
+    assert main([*argv, "--concurrency", "8", "--max-num-seqs", "64", "--dry-run"]) == 0
+    assert "--max-num-seqs" not in capsys.readouterr().out

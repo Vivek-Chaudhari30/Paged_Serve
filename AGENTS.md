@@ -172,7 +172,7 @@ This describes the tree as it exists. If you add or remove a file, update it.
 ├── tests/                  # one file per module; test_golden.py is the gate,
 │                           # test_attention_cuda.py diffs the kernels against the reference
 ├── docs/                   # design.md, how-it-works.md, vllm-gap.md, design-qa.md, aws-runbook.md, lab-runbook.md
-├── results/                # committed raw benchmark JSON — the evidence (does not exist yet)
+├── results/                # raw benchmark JSON — the evidence (A6000 runs present, none committed yet)
 └── scripts/
     ├── aws_bench.sh        # EC2 launch -> sweep -> teardown
     ├── explorer_job.sbatch # SLURM job template (A100)
@@ -295,8 +295,10 @@ the commit gate never ran. Use the command above.
 
 ## 7. Current status
 
-**Current phase: the first GPU benchmark sweep.** All nine phases have code. What is left is
-GPU work: verify the CUDA kernel and CUDA graphs, then run the sweep and commit `results/`.
+**Current phase: re-running the GPU sweep after the run-2 audit.** All nine phases have code,
+and one full A6000 sweep ran clean on 2026-11-28 (run 2, below). Its audit found measurement
+bugs, now fixed on the Mac. What is left: re-verify on the GPU, re-run the affected sections as
+one new result set, and commit `results/`.
 
 | Phase | State |
 |---|---|
@@ -304,15 +306,44 @@ GPU work: verify the CUDA kernel and CUDA graphs, then run the sweep and commit 
 | 1 Naive engine, contiguous KV | complete; golden-verified on CPU and T4 |
 | 2 Paged KV, gather backend | complete; golden-verified on CPU and T4 |
 | 3 Continuous batching | complete; golden-verified on CPU and T4, both preemption policies |
-| 4 CUDA paged attention | v1 compiled and matched the reference on an RTX A6000 (shakedown). **v2 (split-K, default) written blind**: its merge math is CPU-tested through `paged_reference.paged_attention_v2`; the kernel itself has never run |
-| 5 Prefix caching | complete; golden-verified on CPU and T4, cache on and off |
+| 4 CUDA paged attention | v1 and v2 (split-K, default) both ran on an RTX A6000 in run 2: the result files record an extension with both kernels, and every kernel arm served every request. Per the run log (not under `results/`), `pytest -m gpu` and the golden gate on cuda passed before the sweep |
+| 5 Prefix caching | complete; golden-verified on CPU and T4 on `gather`, cache on and off. **Never golden-tested on `cuda`**, the backend the prefix arm runs on: `TestPrefixCaching` now also covers cuda v2 and cuda v2 with graphs, not yet run on a GPU |
 | 6 OpenAI-compatible server | complete; CPU-verified |
-| 7 Chunked prefill, CUDA graphs, async detok | code complete; chunked prefill golden-verified on CPU; CUDA graphs crashed in the shakedown (fixed, see below), never golden-tested on a GPU |
-| 8 Ablations | tooling complete; one A6000 shakedown sweep run (2026-11-27), **audited and void** — see below |
+| 7 Chunked prefill, CUDA graphs, async detok | code complete; chunked prefill golden-verified on CPU; CUDA graphs golden-tested on the A6000 in run 2 (per its log) and no graph run failed a request |
+| 8 Ablations | tooling complete; shakedown (2026-11-27) **void**; run 2 (2026-11-28) complete, audited, and its measurement bugs fixed on the Mac (see below). Not yet re-run |
 | 9 Writeup | `docs/design.md`, `docs/vllm-gap.md`, `docs/design-qa.md` written; results await a sweep |
 
 No result in `results/` is quotable yet. Phases 0, 2, 3, 5 and 6 each hang on exactly one
 unchecked box, and it is the same box: a clean GPU sweep. One successful GPU session closes all five.
+
+### A6000 run 2 (2026-11-28) and what it changed
+
+Raw files in `results/20261128T204146Z-local/` (uncommitted; commit `46049bc`, a clean tree,
+`clocks_pinned=false`). The full audit is `docs/a6000-run2-problems.md`. Fixed on the Mac, with
+CPU tests, **not yet re-verified on a GPU**:
+
+- **`--max-num-seqs` never reached the engine arms**, so every arm ran under loadgen's cap of 32
+  while the sweep went to 64. The c64 static arms failed every request, and the c64 continuous
+  points measured 32 sequences. The job now passes `MAX_NUM_SEQS`, defaulting to the largest
+  concurrency, to every engine arm, sweep and HTTP server. A static arm wider than the cap
+  refuses to start.
+- **The arms stopped on different tokens.** The HF baseline stopped on `tokenizer.eos_token_id`
+  alone, while the engine and vLLM stop on `generation_config.json`'s set. It now uses the
+  checkpoint's set and a neutral generation config. `--ignore-eos` (loadgen, sweep, both servers;
+  `IGNORE_EOS=1` in the job) fixes every request at `max_tokens`. Files record
+  `workload.stop_policy` and `environment.transformers`.
+- **A zero-token completion counted as a failure** (EOS first over HTTP), and a stream with no
+  `[DONE]` counted as a success. Both are reversed: `error` alone is the failure signal.
+- **KV utilization was wrong with the prefix cache on.** `num_used_blocks` counted reclaimable
+  blocks as used. It is now `num_blocks - num_free_blocks`, and the sampler uses
+  `held_slot_utilization`, which counts each physical slot once.
+- **The prefix arm could not show its effect**: Poisson throughput is set by the rate, and the
+  prefill saved was below the step-cost floor. The prefix is now 1200 words, and every engine run
+  records `workload.step_stats` (prefill tokens computed, prefill-step time) with a chart built
+  from it.
+- **The server's `usage.completion_tokens` re-tokenized the decoded text**, which undercounts
+  whenever special tokens are generated. It now counts generated tokens, and streams a usage
+  event when `stream_options.include_usage` is set.
 
 ### The A6000 shakedown (2026-11-27) and what it changed
 
@@ -341,6 +372,9 @@ are evidence of the bugs below, all fixed on the Mac and **not yet re-verified o
   `clocks_pinned` flag, and which decode kernels the extension holds.
 
 ### Next GPU session, in order
+
+The runbook for the run-2 fixes is at the end of `docs/a6000-run2-problems.md`. The order
+below still holds for any fresh machine:
 
 1. `python setup.py build_ext --inplace` (rebuild: v2 is new), then
    `pytest -m gpu tests/test_attention_cuda.py` — v1 and v2 against the reference, including
@@ -402,6 +436,19 @@ Correctness only. A Kaggle T4 is shared and unpinnable, so its timings are not e
   the tokenizer out of the hot loop. The engine handles stop *tokens* only.
 - **`apply_chat_template(tokenize=True)` returns a `BatchEncoding` on transformers v5** and a
   list of ints on v4. `list()` on a `BatchEncoding` iterates its keys.
+- **Stop on the checkpoint's EOS set, everywhere.** Qwen2.5-Instruct's tokenizer EOS is
+  `<|im_end|>`, but `generation_config.json` also stops on `<|endoftext|>`, which is what an
+  untemplated prompt usually ends with. A baseline on one set and an engine on the other do
+  different work. For cross-system throughput, use `--ignore-eos`.
+- **`generate()` merges the checkpoint's generation config into yours.** Which fields it fills
+  depends on the transformers version, and Qwen ships `do_sample=True`. The HF baseline
+  replaces the model's config with a neutral one. Do not undo that.
+- **The engine's sequence cap must cover the sweep's concurrency.** Above `max_num_seqs`, a
+  static arm fails and a continuous arm measures the cap plus a queue, under the concurrency
+  on its label.
+- **A cached block nobody references is free, not used.** Prefix caching makes three block
+  states, and every count (`num_free_blocks`, `num_used_blocks`, `check_invariants`) must
+  agree on which side the third falls.
 - **Bookkeeping ratios are not benchmarks.** The KV utilization figures in the README are
   allocated-versus-live accounting from CPU correctness runs. Quote `max_seq_len` and the
   workload with them, or they mean nothing.
