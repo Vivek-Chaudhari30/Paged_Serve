@@ -73,8 +73,12 @@ def test_kernel_sweep_adds_one_variable_per_arm(tmp_path: Path):
     runs = list(expand("kernel", concurrency=(8,)))
     parsed = {r.arm: _parse(r, tmp_path) for r in runs}
     assert parsed["ps-gather"].attn_backend == "gather"
+    assert parsed["ps-cuda-v1"].attn_backend == "cuda"
+    assert parsed["ps-cuda-v1"].paged_attention_kernel == "v1"
     assert parsed["ps-cuda"].attn_backend == "cuda" and not parsed["ps-cuda"].enable_cuda_graphs
+    assert parsed["ps-cuda"].paged_attention_kernel == "v2"
     assert parsed["ps-cuda-graphs"].enable_cuda_graphs
+    assert parsed["ps-cuda-graphs"].paged_attention_kernel == "v2"
 
 
 def test_chunked_sweep_holds_the_workload_fixed(tmp_path: Path):
@@ -144,3 +148,24 @@ def test_dry_run_prints_and_writes_nothing(tmp_path: Path, capsys):
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == len(BLOCK_SIZES)
     assert not out.exists()
+
+
+def test_max_num_seqs_and_ignore_eos_reach_every_engine_run(tmp_path: Path, capsys):
+    """Run 2 swept concurrency to 64 under loadgen's default cap of 32."""
+    import shlex
+
+    argv = ["arms", "--model", "m", "--out", str(tmp_path / "o"), "--repeats", "1"]
+    argv += ["--concurrency", "32", "64", "--max-num-seqs", "64", "--ignore-eos", "--dry-run"]
+    assert main(argv) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 6
+    for line in lines:
+        args = loadgen.build_parser().parse_args(shlex.split(line)[3:])
+        assert args.max_num_seqs == 64
+        assert args.ignore_eos
+
+
+def test_the_http_sweep_leaves_the_cap_to_the_server(tmp_path: Path, capsys):
+    argv = ["http", "--model", "m", "--out", str(tmp_path / "o"), "--repeats", "1"]
+    assert main([*argv, "--concurrency", "8", "--max-num-seqs", "64", "--dry-run"]) == 0
+    assert "--max-num-seqs" not in capsys.readouterr().out

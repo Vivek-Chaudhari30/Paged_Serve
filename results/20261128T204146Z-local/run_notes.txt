@@ -1,0 +1,15 @@
+clocks_pinned=false
+gpu_present=true
+backend=hf
+model=Qwen/Qwen2.5-0.5B-Instruct
+dataset=data/sharegpt_v3.json
+sections=baselines arms prefix poisson microbench ablations http
+num_blocks=8192
+host=bippu
+cuda_visible_devices=0
+gpu_shared_at_start=false
+git_commit=46049bc027f96d41386b4b8853474106c4e82364
+git_dirty=false
+ps_server_extra=--enable-cuda-graphs
+prefix_rate=4
+vllm 0.32.0

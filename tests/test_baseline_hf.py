@@ -13,16 +13,21 @@ from __future__ import annotations
 
 import asyncio
 import random
+import types
 
 import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 
+from transformers import GenerationConfig  # noqa: E402
+
 from bench.baseline_hf import (  # noqa: E402
     BaselineConfig,
     HFBaselineBackend,
+    checkpoint_stop_ids,
     count_output_tokens,
+    neutral_generation_config,
     resolve_device,
     resolve_dtype,
     tokenize_prompts,
@@ -310,3 +315,126 @@ class TestOpenLoopIntegration:
         )
         assert result["summary"]["num_succeeded"] == 8
         assert lag.mean >= 0.0
+
+
+class TestStopSet:
+    """The baseline must stop on the same tokens as the engine and vLLM.
+
+    The A6000 run 2 regression: Qwen2.5-Instruct's tokenizer EOS is
+    <|im_end|>, its generation_config.json stops on <|im_end|> and
+    <|endoftext|>, and an untemplated prompt often ends in <|endoftext|>. The
+    baseline stopped on the first only, so it generated straight through
+    stops the engine honoured, and every HF request ran to max_tokens.
+    """
+
+    def test_counts_stop_at_any_member_of_the_set(self):
+        assert count_output_tokens([7, 9, 8, 0], {8, 9}, 10) == 2
+        assert count_output_tokens([7, 8, 9, 0], (9, 8), 10) == 2
+
+    def test_reads_the_checkpoint_set_not_the_tokenizer_eos(self, tiny_tokenizer):
+        model = types.SimpleNamespace(generation_config=GenerationConfig(eos_token_id=[2, 5]))
+        assert checkpoint_stop_ids(model, tiny_tokenizer) == (2, 5)
+
+    def test_falls_back_to_the_tokenizer_eos(self, tiny_tokenizer):
+        model = types.SimpleNamespace(generation_config=GenerationConfig())
+        assert checkpoint_stop_ids(model, tiny_tokenizer) == (EOS_ID,)
+
+    def test_a_second_backend_still_sees_the_checkpoint_set(self, tiny_tokenizer):
+        """The first backend neutralises the model's config; the stop set must survive."""
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        model = LlamaForCausalLM(
+            LlamaConfig(
+                vocab_size=len(VOCAB),
+                hidden_size=16,
+                intermediate_size=32,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                num_key_value_heads=1,
+                eos_token_id=[EOS_ID, 5],
+                pad_token_id=0,
+            )
+        ).eval()
+        config = BaselineConfig(model="<in-memory>", device="cpu")
+        first = HFBaselineBackend(model, tiny_tokenizer, config)
+        second = HFBaselineBackend(model, tiny_tokenizer, config)
+        assert first.stop_ids == second.stop_ids == (EOS_ID, 5)
+        assert list(model.generation_config.eos_token_id) == [EOS_ID, 5]
+
+
+class TestNeutralGenerationConfig:
+    def test_imports_no_sampling_defaults(self):
+        """A checkpoint's do_sample/temperature/penalty must not reach a greedy baseline.
+
+        Qwen2.5 ships do_sample=True and repetition_penalty=1.1, and generate()
+        merges a model's generation config into the caller's by rules that
+        differ across transformers releases.
+        """
+        neutral = neutral_generation_config(0, (2, 5), bos_token_id=1)
+        default = GenerationConfig()
+        for name in ("do_sample", "temperature", "top_p", "top_k", "repetition_penalty"):
+            assert getattr(neutral, name) == getattr(default, name), name
+        assert list(neutral.eos_token_id) == [2, 5]
+        assert neutral_generation_config(0, ()).eos_token_id is None
+
+    def test_the_backend_replaces_a_sampling_checkpoint_config(self, tiny_tokenizer):
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        model = LlamaForCausalLM(
+            LlamaConfig(
+                vocab_size=len(VOCAB),
+                hidden_size=16,
+                intermediate_size=32,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                num_key_value_heads=1,
+                eos_token_id=EOS_ID,
+                pad_token_id=0,
+            )
+        ).eval()
+        model.generation_config = GenerationConfig(
+            do_sample=True, temperature=0.7, top_k=20, repetition_penalty=1.1, eos_token_id=EOS_ID
+        )
+        HFBaselineBackend(model, tiny_tokenizer, BaselineConfig(model="<in-memory>", device="cpu"))
+        assert not model.generation_config.do_sample
+        assert model.generation_config.repetition_penalty in (None, 1.0)
+        assert model.generation_config.temperature in (None, 1.0)
+
+
+class TestIgnoreEos:
+    def test_generates_exactly_max_tokens(self, tiny_tokenizer):
+        """Equal work on every arm: no request ends early, whatever is sampled."""
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        model = LlamaForCausalLM(
+            LlamaConfig(
+                vocab_size=len(VOCAB),
+                hidden_size=16,
+                intermediate_size=32,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                num_key_value_heads=1,
+                eos_token_id=EOS_ID,
+                pad_token_id=0,
+            )
+        ).eval()
+        # Make EOS the argmax everywhere, so a stopping baseline ends at once.
+        with torch.no_grad():
+            model.lm_head.bias = torch.nn.Parameter(torch.zeros(len(VOCAB)))
+            model.lm_head.bias[EOS_ID] = 1e4
+        config = BaselineConfig(
+            model="<in-memory>", device="cpu", ignore_eos=True, max_batch_size=2
+        )
+        backend = HFBaselineBackend(model, tiny_tokenizer, config)
+        reqs = [prompt(max_tokens=5, i=0), prompt("gamma delta alpha", max_tokens=5, i=1)]
+        records = asyncio.run(run_closed_loop(backend, reqs, concurrency=2))
+        asyncio.run(backend.aclose())
+        assert [r.output_tokens for r in records] == [5, 5]
+        assert backend.config.to_dict()["ignore_eos"] is True
+
+        stopping = HFBaselineBackend(
+            model, tiny_tokenizer, BaselineConfig(model="<in-memory>", device="cpu")
+        )
+        records = asyncio.run(run_closed_loop(stopping, [prompt(max_tokens=5)], concurrency=1))
+        asyncio.run(stopping.aclose())
+        assert records[0].output_tokens == 1

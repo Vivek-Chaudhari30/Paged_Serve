@@ -40,7 +40,7 @@ ARM_ORDER: list[str] = [
 ]
 
 # The kernel sweep: each arm adds one thing to the one before it.
-KERNEL_ARMS: list[str] = ["ps-gather", "ps-cuda", "ps-cuda-graphs"]
+KERNEL_ARMS: list[str] = ["ps-gather", "ps-cuda-v1", "ps-cuda", "ps-cuda-graphs"]
 # The same client against two servers (bench/http_backend.py).
 HTTP_ARMS: list[str] = ["ps-http", "vllm-http"]
 
@@ -51,6 +51,7 @@ _ARM_COLORS: dict[str, str] = {
     "ps-paged": "#d62728",
     "ps-continuous": "#9467bd",
     "ps-gather": "#7f7f7f",
+    "ps-cuda-v1": "#8c564b",
     "ps-cuda": "#e377c2",
     "ps-cuda-graphs": "#bcbd22",
     "ps-http": "#9467bd",
@@ -64,8 +65,9 @@ _ARM_LABELS: dict[str, str] = {
     "ps-paged": "PS paged",
     "ps-continuous": "PS continuous",
     "ps-gather": "PS gather (Python read path)",
-    "ps-cuda": "PS CUDA kernel",
-    "ps-cuda-graphs": "PS CUDA kernel + graphs",
+    "ps-cuda-v1": "PS CUDA kernel v1",
+    "ps-cuda": "PS CUDA kernel v2",
+    "ps-cuda-graphs": "PS CUDA kernel v2 + graphs",
     "ps-http": "PagedServe over HTTP",
     "vllm-http": "vLLM over HTTP",
 }
@@ -133,6 +135,9 @@ class RunRecord:
     # config.engine.scheduler: whether prompts were chunked, and the step budget.
     chunked_prefill: bool | None = None
     max_num_batched_tokens: int | None = None
+    # workload.step_stats: prefill the engine actually did, per request issued.
+    prefill_tokens_per_request: float | None = None
+    prefill_step_seconds_per_request: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -164,10 +169,15 @@ def _infer_arm(result: dict[str, Any]) -> str | None:
         attn = engine_cfg.get("attn_backend") or engine_cfg.get("attention_backend") or ""
         if attn == "contiguous":
             return "ps-contiguous"
-        # Distinguish paged-static from paged-continuous.
-        # StaticEngineBackend completes one batch per engine.step(), so the
-        # number of steps is close to the number of batches.  PagedServeBackend
-        # calls step() many times per batch, so steps >> num_batches.
+        # Distinguish paged-static from paged-continuous. The engine config
+        # records the flag the run used; trust it whenever it is present.
+        static = (engine_cfg.get("scheduler") or {}).get("static_batching")
+        if static is not None:
+            return "ps-paged" if static else "ps-continuous"
+        # Older files without the flag fall back to a step-count heuristic,
+        # which the A6000 runs showed can misfire: it assumes StaticEngineBackend
+        # completes one batch per engine.step() (steps close to the number of
+        # batches) while PagedServeBackend steps many times per batch.
         workload = result.get("workload") or {}
         sched = workload.get("scheduler") or {}
         batching = workload.get("batching") or {}
@@ -232,6 +242,7 @@ def _parse_result(path: Path) -> RunRecord | None:
     summary = raw.get("summary") or {}
     pc = workload.get("prefix_cache") or {}
     kv_stats = workload.get("kv_stats") or {}
+    step_stats = workload.get("step_stats") or {}
     sched_cfg = engine_cfg.get("scheduler") or {}
 
     # loadgen records the *realised* shared fraction under workload.shared_prefix
@@ -266,6 +277,8 @@ def _parse_result(path: Path) -> RunRecord | None:
         itl_p95=summary.get("itl_p95"),
         itl_p99=summary.get("itl_p99"),
         kv_utilization=kv_util,
+        prefill_tokens_per_request=step_stats.get("prefill_tokens_per_request"),
+        prefill_step_seconds_per_request=step_stats.get("prefill_step_seconds_per_request"),
         block_size=(engine_cfg.get("cache") or {}).get("block_size"),
         preemption_policy=sched_cfg.get("preemption_policy"),
         preemptions=(workload.get("scheduler") or {}).get("preemptions"),
@@ -565,6 +578,67 @@ def plot_ttft_vs_prefix_fraction(
     return True
 
 
+def plot_prefill_work_vs_prefix_fraction(
+    records: list[RunRecord],
+    out_dir: Path,
+    hw_label: str,
+) -> bool:
+    """Prefill tokens computed and prefill-step time per request, cache on vs off.
+
+    The direct form of the prefix-caching claim. TTFT shows the saving only when
+    prefill is large next to a step's fixed cost (the A6000 run 2 showed none),
+    and open-loop throughput is set by the arrival rate. These two panels show
+    the work the cache removed and what that work cost, whatever TTFT does.
+    """
+    panels = (
+        ("prefill_tokens_per_request", "Prefill tokens computed / request"),
+        ("prefill_step_seconds_per_request", "Time in prefill steps / request (s)"),
+    )
+    series: dict[str, tuple[dict[float, list[float]], dict[float, list[float]]]] = {}
+    for attr, _ in panels:
+        on_ys: dict[float, list[float]] = {}
+        off_ys: dict[float, list[float]] = {}
+        for r in records:
+            value = getattr(r, attr)
+            if value is None or r.prefix_fraction is None:
+                continue
+            target = on_ys if r.prefix_cache_on else off_ys
+            target.setdefault(r.prefix_fraction, []).append(value)
+        series[attr] = (on_ys, off_ys)
+    if not any(on or off for on, off in series.values()):
+        print(
+            f"[prefill-work-vs-prefix-fraction] skipping '{hw_label}': "
+            "need workload.shared_prefix + workload.step_stats"
+        )
+        return False
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    for ax, (attr, label) in zip(axes, panels, strict=True):
+        on_ys, off_ys = series[attr]
+        for ys, marker, color, name in (
+            (on_ys, "o", "#2ca02c", "Cache ON"),
+            (off_ys, "s", "#d62728", "Cache OFF"),
+        ):
+            if not ys:
+                continue
+            xs, meds, lo, hi = _median_band(ys)
+            ax.plot(xs, meds, marker=marker, color=color, label=name)
+            if len(xs) > 1:
+                ax.fill_between(xs, lo, hi, color=color, alpha=0.15)
+        ax.set_xlabel("Shared-prefix fraction")
+        ax.set_ylabel(label)
+        ax.set_ylim(bottom=0)
+        ax.legend()
+        ax.grid(visible=True, linestyle="--", alpha=0.4)
+    fig.suptitle(f"Prefill work vs shared-prefix fraction — cache on vs off\n{hw_label}")
+    fig.tight_layout()
+    dest = out_dir / "prefill_work_vs_prefix_fraction.png"
+    fig.savefig(dest, dpi=150)
+    plt.close(fig)
+    print(f"[prefill-work-vs-prefix-fraction] wrote {dest}")
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Chart 5 — KV cache utilization, paged vs contiguous
 # ---------------------------------------------------------------------------
@@ -575,10 +649,17 @@ def plot_kv_utilization(
     out_dir: Path,
     hw_label: str,
 ) -> bool:
+    # Cache-on runs are excluded. This chart is about fragmentation, and with
+    # sharing the ratio measures something else; and every cache-on file
+    # written before held_slot_utilization is wrong outright (reclaimable blocks
+    # counted as held). The job's prefix section is not always tagged with
+    # workload.sweep, so the sweep filter alone let those runs into the band.
     kv_recs = [
         r
         for r in records
-        if r.kv_utilization is not None and r.sweep not in _NON_CONCURRENCY_SWEEPS
+        if r.kv_utilization is not None
+        and r.sweep not in _NON_CONCURRENCY_SWEEPS
+        and not r.prefix_cache_on
     ]
     if not kv_recs:
         print(
@@ -982,6 +1063,7 @@ def run(results_dir: Path, out_dir: Path) -> None:
         plot_ttft_vs_concurrency(grp, grp_out, hw_label)
         plot_itl_vs_concurrency(grp, grp_out, hw_label)
         plot_ttft_vs_prefix_fraction(grp, grp_out, hw_label)
+        plot_prefill_work_vs_prefix_fraction(grp, grp_out, hw_label)
         plot_kv_utilization(grp, grp_out, hw_label)
         plot_vs_block_size(grp, grp_out, hw_label)
         plot_preemption_policies(grp, grp_out, hw_label)

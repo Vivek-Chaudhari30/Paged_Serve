@@ -1,0 +1,2435 @@
+{
+  "config": {
+    "backend": "pagedserve",
+    "mode": "closed",
+    "backend_config": null,
+    "engine": {
+      "model": {
+        "name": "Qwen/Qwen2.5-0.5B-Instruct",
+        "num_layers": 24,
+        "hidden_size": 896,
+        "num_q_heads": 14,
+        "num_kv_heads": 2,
+        "head_dim": 64,
+        "intermediate_size": 4864,
+        "vocab_size": 151936,
+        "rms_norm_eps": 1e-06,
+        "rope_theta": 1000000.0,
+        "max_position_embeddings": 32768,
+        "tie_word_embeddings": true,
+        "attention_bias": true
+      },
+      "cache": {
+        "max_seq_len": 2048,
+        "max_num_seqs": 32,
+        "block_size": 16,
+        "gpu_memory_utilization": 0.9,
+        "num_blocks_override": 8192,
+        "swap_space_blocks": 512,
+        "enable_prefix_caching": false
+      },
+      "scheduler": {
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 32,
+        "preemption_policy": "recompute",
+        "enable_chunked_prefill": false,
+        "static_batching": true
+      },
+      "attn_backend": "cuda",
+      "device": "cuda",
+      "dtype": "bfloat16",
+      "debug_invariants": false,
+      "enable_cuda_graphs": false,
+      "cuda_graph_max_batch_size": 32,
+      "paged_attention_kernel": "v2"
+    },
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "server": null
+  },
+  "environment": {
+    "host": "bippu",
+    "timestamp": "2026-11-28T23:16:07.989982+00:00",
+    "platform": "Linux-5.15.0-139-generic-x86_64-with-glibc2.31",
+    "python": "3.11.18",
+    "torch": "2.14.1+cu126",
+    "cuda": "12.6",
+    "driver": "555.42.02",
+    "gpu": "NVIDIA RTX A6000",
+    "gpu_clocks": {
+      "sm_mhz": "1800",
+      "max_sm_mhz": "2100"
+    },
+    "clocks_pinned": false,
+    "git_commit": "46049bc027f96d41386b4b8853474106c4e82364",
+    "git_dirty": false,
+    "extension": {
+      "available": true,
+      "paged_attention_kernels": [
+        "v1",
+        "v2"
+      ]
+    }
+  },
+  "workload": {
+    "dataset": "data/sharegpt_v3.json",
+    "arrival": "closed_loop",
+    "rate": null,
+    "concurrency": 64,
+    "num_requests": 256,
+    "max_tokens": 128,
+    "seed": 1,
+    "context_filter": {
+      "max_seq_len": 2048,
+      "max_tokens": 128,
+      "reserve_tokens": 0,
+      "pool_checked": 260,
+      "pool_rejected": 4,
+      "dropped_after_transforms": 0
+    },
+    "batching": {
+      "num_batches": 4,
+      "mean_batch_size": 64.0,
+      "max_batch_size": 64
+    },
+    "warmup_requests": 32,
+    "warmup_seconds": 0.0,
+    "num_requests_measured": 224
+  },
+  "requests": [
+    {
+      "arrival": 1057018.209136978,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 153,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209166008,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 57,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209174508,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 4,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209180528,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209186398,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 38,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209193838,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 19,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209201838,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209208608,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 16,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209218818,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 51,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209224417,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 148,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209229427,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 30,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209233897,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 44,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209237787,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209241887,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 7,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209245577,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 15,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209249417,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 77,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209356167,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 100,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209361907,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 40,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209365887,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 640,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209370637,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 40,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209374567,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 6,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209378567,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209381897,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 16,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209385907,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 113,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209389637,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 14,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209393337,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 33,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209397187,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 44,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209400697,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 15,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209404357,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 5,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209408017,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209411677,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 15,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209415087,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 116,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209418697,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 524,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209422727,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 36,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209426697,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 19,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209429987,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 7,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209433457,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 400,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209437497,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209440997,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 59,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209444707,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 40,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209448357,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209451777,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209454967,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 6,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209458477,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 40,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209461687,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 797,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209465417,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 34,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209469057,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 558,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209472697,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209475947,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 20,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209479707,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 57,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209486377,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209490027,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 6,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209493497,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 37,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209497097,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1308,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209500987,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 9,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209504927,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 39,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209508807,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 30,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209512857,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 30,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209516217,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209519637,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 7,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209523037,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 14,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209526577,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 30,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209529877,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.209535077,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 9,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212789205,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 22,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212804385,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 20,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212812805,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 15,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212819775,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 16,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212826425,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212831865,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 110,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212837885,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212843925,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 29,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212849605,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 696,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212855625,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212861165,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 101,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212866855,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 2,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212872515,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 39,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212877775,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212882885,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 218,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212888095,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 9,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212893735,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 5,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212899595,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212905615,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212911465,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 21,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212917035,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 62,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212922425,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212928135,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 53,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212933125,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 291,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212938455,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 47,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212943545,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 14,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212949105,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 71,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212954645,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 94,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212960065,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212965425,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212970535,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 195,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212975735,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 23,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212981125,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 331,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212986935,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 20,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212992535,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.212997565,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213054105,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 21,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213060695,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213066075,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 6,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213071735,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 6,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213076965,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 32,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213082295,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213087335,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 20,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213092425,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 14,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213097575,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213102465,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 733,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213107245,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 36,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213112315,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 41,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213117485,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 135,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213122745,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 80,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213127675,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 28,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213132695,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 68,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213137765,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 21,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213142695,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213148235,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 15,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213153155,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213158385,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 22,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213163785,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 25,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213168975,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 25,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213175135,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213180765,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 156,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213186415,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213191595,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.213197545,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 41,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214461154,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 98,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214473634,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 24,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214481324,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 299,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214487874,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 15,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214494054,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 45,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214499704,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 3,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214505254,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214511374,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 63,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214517014,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 320,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214522924,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 58,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214528424,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1888,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214534064,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 31,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214539464,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 21,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214544674,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 652,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214550824,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 40,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214556304,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 659,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214562154,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 13,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214621794,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214628694,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 175,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214634504,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 100,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214640474,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 449,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214646764,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 22,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214652434,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 34,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214657854,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 147,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214663724,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 5,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214669474,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 23,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214675624,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 16,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214681294,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 253,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214686894,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 25,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214692284,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 87,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214697584,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 13,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214702714,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 111,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214708214,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 22,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214713434,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 37,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214718764,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214723994,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214729604,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1346,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214734964,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 13,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214740394,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214746154,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214751524,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214756954,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 42,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214761764,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 75,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214766904,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 21,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214773364,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 119,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214778934,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214784584,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 30,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214794144,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 159,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214800144,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 25,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214805894,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 49,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214811314,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 20,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214818234,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 13,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214823504,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 79,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214828594,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 31,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214833914,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 19,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214838904,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 9,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214844264,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 956,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214849884,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 9,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214855144,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 7,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214860204,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 288,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214869744,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214875424,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 25,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214881594,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 158,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.214887684,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216205073,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 2,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216216713,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 25,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216223883,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 21,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216230283,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 154,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216239603,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 488,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216245713,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 223,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216250963,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 19,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216256223,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 804,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216261913,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 35,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216267383,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 7,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216272873,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216278293,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1190,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216284083,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 8,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216290193,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 5,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216296153,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 91,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216301753,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 3,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216307443,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 108,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216313623,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 669,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216319403,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 143,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216325653,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216331423,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 41,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216336963,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 20,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216342393,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 101,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216347763,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 132,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216353143,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1649,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216358523,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 564,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216364343,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 16,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216369963,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 29,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216375623,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 6,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216380663,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 23,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216386283,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 53,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216391833,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 28,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216397133,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 79,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216402083,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1279,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216407493,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 3,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216412903,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 32,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216418483,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 17,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216423583,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 13,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216428973,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216434223,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216439213,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216444753,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 131,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216450113,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216455293,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 1356,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216460493,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 2,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216465493,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216470863,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 13,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216476243,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 120,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216481663,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 21,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216486633,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216492113,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 57,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216497413,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 3,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216502873,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 19,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216508493,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216550783,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 32,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216556873,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 5,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216562153,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 6,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216567393,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 90,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216572533,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 10,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216578063,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 14,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216583403,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216589613,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 12,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216594653,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 11,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    },
+    {
+      "arrival": 1057018.216599633,
+      "first_token": null,
+      "tokens": [],
+      "finish": null,
+      "prompt_tokens": 15,
+      "output_tokens": 0,
+      "error": "ValueError: batch of 64 exceeds CacheConfig.max_num_seqs (32)"
+    }
+  ],
+  "summary": {
+    "units": "seconds",
+    "num_requests": 224,
+    "num_succeeded": 0,
+    "num_failed": 224,
+    "total_prompt_tokens": null,
+    "total_output_tokens": 0,
+    "duration": null,
+    "ttft_p50": null,
+    "ttft_p95": null,
+    "ttft_p99": null,
+    "ttft_mean": null,
+    "itl_p50": null,
+    "itl_p95": null,
+    "itl_p99": null,
+    "itl_mean": null,
+    "tpot_p50": null,
+    "tpot_p95": null,
+    "tpot_p99": null,
+    "tpot_mean": null,
+    "e2e_p50": null,
+    "e2e_p95": null,
+    "e2e_p99": null,
+    "e2e_mean": null,
+    "output_throughput": null,
+    "prompt_throughput": null,
+    "request_throughput": null,
+    "slo": null,
+    "num_good": null,
+    "goodput": null
+  }
+}

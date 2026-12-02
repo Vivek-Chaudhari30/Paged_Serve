@@ -60,6 +60,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Replay pure-decode steps from captured CUDA graphs (cuda backend only).",
     )
+    parser.add_argument(
+        "--paged-attention-kernel",
+        default="v2",
+        choices=("v1", "v2"),
+        help="Decode kernel for the cuda backend. v1 is the kept control.",
+    )
     parser.add_argument("--preemption-policy", default="recompute", choices=("recompute", "swap"))
     parser.add_argument("--swap-space-blocks", type=int, default=512)
     args = parser.parse_args(argv)
@@ -101,7 +107,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_paging
         else (args.attn_backend or default_attn_backend(args.device)),
         enable_cuda_graphs=args.enable_cuda_graphs,
+        paged_attention_kernel=args.paged_attention_kernel,
     )
+    # What actually runs, after any fallback, in the log the http section keeps
+    # next to its results.
+    logging.getLogger(__name__).info("engine config: %s", engine.config_dict())
     app = create_app(engine, tokenizer, model_name=args.model)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

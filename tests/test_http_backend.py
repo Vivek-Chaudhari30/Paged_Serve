@@ -166,3 +166,71 @@ def test_fetch_json_reads_a_content_length_body():
             await server.wait_closed()
 
     assert asyncio.run(go()) == {"data": [{"id": "m"}]}
+
+
+def _raw_stream_handler(events: list[str]):
+    """A server that streams exactly ``events`` and then closes the connection."""
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = int(
+            next(
+                line.split(b":")[1]
+                for line in head.split(b"\r\n")
+                if line.lower().startswith(b"content-length")
+            )
+        )
+        await reader.readexactly(length)
+        writer.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        for event in events:
+            payload = f"data: {event}\n\n".encode()
+            writer.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n")
+        writer.write(b"0\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    return handle
+
+
+def test_a_stream_cut_off_before_done_is_a_failure():
+    """A server that dies mid-stream must not score as a clean completion.
+
+    With zero-token completions counted as successes, returning quietly here
+    would turn a server that crashed before its first token into a perfect run.
+    """
+    events = _completion_events(2, usage=False, chat=False)[:-1]  # no [DONE]
+    _, records = _drive(_raw_stream_handler(events), n=1)
+    assert not records[0].succeeded
+    assert "without [DONE]" in (records[0].error or "")
+
+
+def test_an_eos_first_stream_is_a_zero_token_completion():
+    """The run 2 case: the first token is a stop token, so no text is streamed."""
+    stop = json.dumps({"choices": [{"index": 0, "text": "", "finish_reason": "stop"}]})
+    _, records = _drive(_raw_stream_handler([stop, "[DONE]"]), n=1)
+    record = records[0]
+    assert record.succeeded
+    assert record.output_tokens == 0 and record.first_token is None
+    assert record.e2e is not None
+
+
+def test_ignore_eos_is_sent_only_when_asked_for():
+    handler, seen = _sse_handler(usage=False)
+
+    async def go(ignore_eos: bool):
+        server, url = await _serve(handler)
+        try:
+            backend = OpenAIHTTPBackend(
+                HTTPBackendConfig(base_url=url, model="m", ignore_eos=ignore_eos)
+            )
+            await run_closed_loop(backend, [PromptRequest(prompt="p", max_tokens=2)], concurrency=1)
+            return backend
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(go(False))
+    backend = asyncio.run(go(True))
+    assert "ignore_eos" not in seen[0]
+    assert seen[1]["ignore_eos"] is True
+    assert backend.config.to_dict()["ignore_eos"] is True

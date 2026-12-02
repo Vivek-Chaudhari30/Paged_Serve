@@ -168,12 +168,14 @@ def _build_backend(
         backend_cls = (
             CudaPagedAttentionBackend if config.attn_backend == "cuda" else PagedAttentionBackend
         )
+        extra = {"kernel": config.paged_attention_kernel} if config.attn_backend == "cuda" else {}
         backend = backend_cls(
             config.model,
             config.cache,
             num_blocks=num_blocks,
             device=config.device,
             dtype=config.dtype,
+            **extra,
         )
         # Both derive the trash block id from num_blocks. Assert rather than
         # trust: a mismatch would scribble padding K/V into a real sequence's
@@ -219,6 +221,7 @@ class LLMEngine:
         debug_invariants: bool = False,
         enable_prefix_caching: bool | None = None,
         enable_cuda_graphs: bool = False,
+        paged_attention_kernel: str = "v2",
     ) -> LLMEngine:
         """Load a checkpoint and build an engine around it.
 
@@ -238,6 +241,7 @@ class LLMEngine:
             attn_backend=attn_backend,
             debug_invariants=debug_invariants,
             enable_cuda_graphs=enable_cuda_graphs,
+            paged_attention_kernel=paged_attention_kernel,
         )
 
         module = CausalLM(model_config, config.dtype, config.device)
@@ -281,14 +285,9 @@ class LLMEngine:
         batch = len(prompt_token_ids)
         prompt_lens = [len(ids) for ids in prompt_token_ids]
         max_prompt = max(prompt_lens)
-        total_needed = max_prompt + max_tokens
-
         cache_len = self.config.cache.max_seq_len
-        if total_needed > cache_len:
-            raise ValueError(
-                f"prompt ({max_prompt}) + max_tokens ({max_tokens}) exceeds "
-                f"CacheConfig.max_seq_len ({cache_len})"
-            )
+
+        self.check_fits(max_prompt, max_tokens)
         if batch > self.config.cache.max_num_seqs:
             raise ValueError(
                 f"batch of {batch} exceeds CacheConfig.max_num_seqs "
@@ -587,9 +586,19 @@ class LLMEngine:
         seq_id: int | None = None,
         sampling: SamplingParams | None = None,
     ) -> Sequence:
-        """Enqueue a request. It joins the batch on some later iteration."""
+        """Enqueue a request. It joins the batch on some later iteration.
+
+        Raises:
+            ValueError: The prompt is empty, or the prompt plus ``max_tokens``
+                does not fit ``CacheConfig.max_seq_len``. Checked here, before
+                the request touches the scheduler, so one oversized request is
+                refused on its own. Admitted, it would outgrow every structure
+                sized by ``max_seq_len`` (the CUDA-graph block tables first) and
+                fail a step that carries the whole batch.
+        """
         if self.scheduler is None:
             raise RuntimeError("call start() before add_request()")
+        self.check_fits(len(prompt_token_ids), max_tokens)
         if seq_id is None:
             seq_id = self._next_seq_id
             self._next_seq_id += 1
@@ -604,6 +613,24 @@ class LLMEngine:
         )
         self.scheduler.add_request(sequence)
         return sequence
+
+    def check_fits(self, prompt_len: int, max_tokens: int) -> None:
+        """Refuse a request that cannot fit ``max_seq_len``; the same rule everywhere.
+
+        The static path, the continuous path and the server all call this, so
+        an oversized request is rejected identically by every arm instead of
+        being refused by one and quietly served by another.
+        """
+        if prompt_len <= 0:
+            raise ValueError("prompt must contain at least one token")
+        if max_tokens <= 0:
+            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
+        cache_len = self.config.cache.max_seq_len
+        if prompt_len + max_tokens > cache_len:
+            raise ValueError(
+                f"prompt ({prompt_len}) + max_tokens ({max_tokens}) exceeds "
+                f"CacheConfig.max_seq_len ({cache_len})"
+            )
 
     def seed(self, seed: int | None) -> None:
         """Fix the sampling stream, so a sampled run is reproducible."""
@@ -668,7 +695,7 @@ class LLMEngine:
         else takes the eager ragged path.
         """
         runner = self._graph_runner
-        if runner is not None and runner.can_run(scheduled):
+        if runner is not None and runner.can_run(scheduled, self.block_manager):
             logits = runner.run(scheduled, self.block_manager)
             return logits, [1] * len(scheduled), list(range(len(scheduled)))
         batch = self._assemble(scheduled)

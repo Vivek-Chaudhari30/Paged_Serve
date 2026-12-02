@@ -370,3 +370,33 @@ class TestSummarize:
 
         s = summarize([REQUEST_A, REQUEST_B], slo=SLO(ttft=0.5))
         assert json.loads(json.dumps(s)) == s
+
+
+class TestZeroTokenCompletion:
+    """A clean end with no tokens is a completion; error is the failure signal.
+
+    The A6000 run 2 counted EOS-first prompts over HTTP as failed requests:
+    the server streams no text for a stop token, so the stream was empty.
+    """
+
+    def test_a_clean_empty_stream_succeeded(self):
+        rec = make_record(first_token=None, tokens=[], finish=1.5, output_tokens=0)
+        assert rec.succeeded
+        assert rec.ttft is None and rec.tpot is None and rec.itls == []
+        assert rec.e2e == pytest.approx(1.5 - rec.arrival)
+
+    def test_no_finish_is_still_a_failure(self):
+        rec = make_record(first_token=None, tokens=[], finish=None, output_tokens=0)
+        assert not rec.succeeded
+
+    def test_an_error_is_a_failure_whatever_was_streamed(self):
+        rec = make_record(error="HTTPError: stream ended without [DONE]")
+        assert not rec.succeeded
+
+    def test_summary_counts_it_without_inventing_a_ttft(self):
+        empty = make_record(first_token=None, tokens=[], finish=1.5, output_tokens=0)
+        full = make_record()
+        summary = summarize([empty, full])
+        assert summary["num_succeeded"] == 2
+        assert summary["num_failed"] == 0
+        assert summary["ttft_p50"] == pytest.approx(full.ttft)

@@ -104,8 +104,20 @@ class RequestRecord:
 
     @property
     def succeeded(self) -> bool:
-        """True if this request completed and produced at least one token."""
-        return self.error is None and self.finish is not None and self.output_tokens > 0
+        """True if this request ran to a clean end, however many tokens it made.
+
+        Zero tokens is a legitimate completion: when the model's first token is
+        a stop token, a server that does not stream stop tokens (an
+        OpenAI-compatible one) sends no text at all. Counting that as a failure
+        reported the A6000 run 2's EOS-first prompts as failed requests.
+
+        So failure is signalled by ``error`` alone, and every backend must raise
+        on an abnormal end (a dropped connection, a stream with no terminator)
+        rather than return quietly. ``finish`` is set exactly when the stream
+        ended cleanly. A zero-token success contributes no TTFT, ITL or TPOT,
+        only an E2E.
+        """
+        return self.error is None and self.finish is not None
 
     @property
     def ttft(self) -> float | None:

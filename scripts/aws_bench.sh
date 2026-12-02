@@ -38,7 +38,7 @@
 # Optional:
 #   AWS_REGION         default us-east-1
 #   INSTANCE_TYPE      default g5.xlarge
-#   VOLUME_GB          default 60
+#   VOLUME_GB          default 100
 #   REPO_URL           default the public GitHub repo
 #   DLAMI_SSM_PARAM    SSM path to the Deep Learning AMI id
 #   SWEEP_ENV          extra env passed to the sweep, e.g. "SECTIONS=baselines"
@@ -53,7 +53,7 @@ set -euo pipefail
 
 AWS_REGION="${AWS_REGION:-us-east-1}"
 INSTANCE_TYPE="${INSTANCE_TYPE:-g5.xlarge}"
-VOLUME_GB="${VOLUME_GB:-60}"
+VOLUME_GB="${VOLUME_GB:-100}"
 REPO_URL="${REPO_URL:-https://github.com/Vivek-Chaudhari30/Paged_Serve.git}"
 SSH_USER="${SSH_USER:-ubuntu}"
 # Resolved through SSM rather than pinned: AMI ids are per-region and change
@@ -118,7 +118,7 @@ Required environment:
   AWS_SECURITY_GROUP  security group id (SSH from your IP only)
 
 Optional:
-  AWS_REGION (us-east-1)  INSTANCE_TYPE (g5.xlarge)  VOLUME_GB (60)
+  AWS_REGION (us-east-1)  INSTANCE_TYPE (g5.xlarge)  VOLUME_GB (100)
   NUM_BLOCKS              KV blocks for the sweep; see the comment in this file
   SWEEP_ENV               extra env for the sweep, e.g. "SECTIONS=baselines"
   PUSH_RESULTS=1          also git push a results branch from the box
@@ -390,7 +390,7 @@ log "cloning ${BRANCH}"
 remote "rm -rf ${REMOTE_DIR} && git clone --branch ${BRANCH} --depth 50 ${REPO_URL} ${REMOTE_DIR}"
 
 log "installing"
-remote "cd ${REMOTE_DIR} && python3 -m venv .venv && . .venv/bin/activate && pip install -q --upgrade pip && pip install -q -e '.[engine,baseline,dev]'"
+remote "cd ${REMOTE_DIR} && python3 -m venv .venv && . .venv/bin/activate && pip install -q --upgrade pip && pip install -q -e '.[engine,server,baseline,dev]'"
 
 log "building the CUDA extension"
 # Explicitly, never through pip: pip builds in an isolated environment with no
@@ -424,7 +424,7 @@ remote "cd ${REMOTE_DIR} && . .venv/bin/activate && PAGEDSERVE_TEST_DEVICE=cuda 
     die "the golden gate failed on CUDA. This is a bug report, not an obstacle."
 
 log "fetching the dataset"
-remote "cd ${REMOTE_DIR} && scripts/fetch_dataset.sh"
+remote "cd ${REMOTE_DIR} && bash scripts/fetch_dataset.sh"
 
 log "smoke sweep"
 # Tiny, first, to prove the pipeline writes valid JSON before an hour is spent

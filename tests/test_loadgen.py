@@ -15,8 +15,10 @@ import random
 import pytest
 
 from bench.loadgen import (
+    ContextFilter,
     MockBackend,
     PromptRequest,
+    _run_one,
     apply_shared_prefix,
     build_result,
     collect_environment,
@@ -481,3 +483,95 @@ def test_cli_records_prompt_shape_and_sweep(tmp_path):
     assert workload["long_prompts"]["num_requests_long"] == 4
     assert workload["sweep"] == "chunked-prefill"
     assert "model" in result["config"]
+
+
+class _WordTokenizer:
+    """One token per whitespace-separated word."""
+
+    def __call__(self, text: str):
+        return type("Encoded", (), {"input_ids": list(range(len(text.split())))})()
+
+
+def _sharegpt(path, lengths):
+    path.write_text(
+        json.dumps(
+            [{"conversations": [{"from": "human", "value": " ".join(["w"] * n)}]} for n in lengths]
+        )
+    )
+    return path
+
+
+class TestContextFilter:
+    """Every arm must see the same eligible prompts (the A6000 shakedown's static,
+    continuous and vLLM arms each handled ShareGPT's long tail differently)."""
+
+    def test_skips_prompts_that_cannot_fit_and_still_fills_the_run(self, tmp_path):
+        path = _sharegpt(tmp_path / "s.json", [10, 500, 20, 900, 30, 40])
+        fits = ContextFilter(_WordTokenizer(), max_seq_len=128, max_tokens=64)
+        loaded = load_sharegpt(path, 4, rng=random.Random(0), max_tokens=64, fits=fits)
+        assert len(loaded) == 4
+        assert all(len(p.prompt.split()) <= 64 for p in loaded)
+        # Lazy: it stops at the 4th accepted prompt, so it refused what it walked past.
+        assert fits.checked - fits.rejected == 4
+
+    def test_reserve_leaves_room_for_a_prefix(self):
+        fits = ContextFilter(_WordTokenizer(), max_seq_len=100, max_tokens=50, reserve_tokens=40)
+        assert fits(" ".join(["w"] * 10)) and not fits(" ".join(["w"] * 11))
+
+    def test_filtering_does_not_change_the_arrival_schedule(self, tmp_path):
+        """The shuffle draws the same randomness either way, so Poisson gaps match."""
+        path = _sharegpt(tmp_path / "s.json", [10, 500, 20, 900, 30, 40])
+        plain, filtered = random.Random(7), random.Random(7)
+        load_sharegpt(path, 3, rng=plain, max_tokens=8)
+        fits = ContextFilter(_WordTokenizer(), max_seq_len=128, max_tokens=8)
+        load_sharegpt(path, 3, rng=filtered, max_tokens=8, fits=fits)
+        assert poisson_offsets(2.0, 5, plain) == poisson_offsets(2.0, 5, filtered)
+
+    def test_nothing_fits_is_an_error_not_an_empty_run(self, tmp_path):
+        path = _sharegpt(tmp_path / "s.json", [500, 900])
+        fits = ContextFilter(_WordTokenizer(), max_seq_len=128, max_tokens=8)
+        with pytest.raises(ValueError, match="fits the context window"):
+            load_sharegpt(path, 2, rng=random.Random(0), max_tokens=8, fits=fits)
+
+    def test_final_check_drops_and_counts_overflow(self):
+        fits = ContextFilter(_WordTokenizer(), max_seq_len=10, max_tokens=4)
+        ok = PromptRequest(prompt="a", max_tokens=4, prompt_tokens=6)
+        over = PromptRequest(prompt="b", max_tokens=4, prompt_tokens=7)
+        assert fits.final_check([ok, over]) == [ok]
+        assert fits.to_dict()["dropped_after_transforms"] == 1
+
+
+def test_environment_records_provenance_fields(monkeypatch):
+    monkeypatch.setenv("PAGEDSERVE_CLOCKS_PINNED", "false")
+    env = collect_environment()
+    for key in ("git_commit", "git_dirty", "clocks_pinned", "driver", "gpu_clocks"):
+        assert key in env
+    assert env["clocks_pinned"] is False
+
+
+@pytest.mark.parametrize(
+    ("flag", "policy"), [([], "checkpoint_eos"), (["--ignore-eos"], "ignore_eos")]
+)
+def test_cli_records_the_stop_policy_and_transformers(tmp_path, flag, policy):
+    """Two runs that differ in stop policy did different work; the file must say which."""
+    from bench.loadgen import main
+
+    out = tmp_path / "r.json"
+    args = ["--backend", "mock", "--mode", "closed", "--num-requests", "2", "--max-tokens", "2"]
+    assert main([*args, "--mock-ttft", "0", "--mock-itl", "0", *flag, "--output", str(out)]) == 0
+    result = json.loads(out.read_text())
+    assert result["workload"]["stop_policy"] == policy
+    # Recorded even when absent (None): the HF baseline's behaviour depends on it.
+    assert "transformers" in result["environment"]
+
+
+def test_a_clean_empty_stream_is_a_completion():
+    """A first token that is a stop token streams nothing; that is not a failure."""
+
+    async def empty(_request):
+        return
+        yield  # pragma: no cover - makes this an async generator
+
+    record = asyncio.run(_run_one(empty, PromptRequest(prompt="p", max_tokens=4), arrival=0.0))
+    assert record.succeeded and record.output_tokens == 0
+    assert record.first_token is None and record.finish is not None

@@ -508,6 +508,100 @@ class TestContinuousBatching:
         engine.block_manager.check_invariants()
 
 
+def _require_cuda_extension() -> None:
+    from pagedserve import extension
+
+    if TEST_DEVICE != "cuda" or not extension.is_available():
+        pytest.skip("needs PAGEDSERVE_TEST_DEVICE=cuda and the built extension")
+
+
+@pytest.fixture(
+    scope="module",
+    params=[
+        pytest.param(("gather", "v2", False), id="gather"),
+        pytest.param(
+            ("cuda", "v1", False), id="cuda-v1", marks=[pytest.mark.gpu, pytest.mark.cuda_ext]
+        ),
+        pytest.param(
+            ("cuda", "v2", False), id="cuda-v2", marks=[pytest.mark.gpu, pytest.mark.cuda_ext]
+        ),
+        pytest.param(
+            ("cuda", "v2", True),
+            id="cuda-v2-graphs",
+            marks=[pytest.mark.gpu, pytest.mark.cuda_ext],
+        ),
+    ],
+)
+def continuous_engine(request, model_path):
+    """Engines for the continuous path on every kernel configuration that benchmarks run.
+
+    The ``engine`` fixture's cuda arm drives ``generate()``, the static path,
+    which reads through the oracle: it never launches the decode kernel. These
+    do, eagerly and from captured CUDA graphs, so the kernel and the graph
+    runner each answer to HuggingFace directly.
+    """
+    backend, kernel, graphs = request.param
+    if backend == "cuda":
+        _require_cuda_extension()
+    engine = LLMEngine.from_pretrained(
+        model_path,
+        device=TEST_DEVICE,
+        dtype=TEST_DTYPE,
+        cache=CacheConfig(max_seq_len=256, max_num_seqs=8, block_size=16, num_blocks_override=128),
+        attn_backend=backend,
+        debug_invariants=True,
+        enable_cuda_graphs=graphs,
+        paged_attention_kernel=kernel,
+    )
+    assert engine.config.attn_backend == backend, "the cuda arm silently became gather"
+    return engine
+
+
+class TestContinuousOnEveryKernel:
+    def test_continuous_batching_matches_huggingface(self, continuous_engine, tokenizer, reference):
+        prompt_ids = [tokenizer(p).input_ids for p in GOLDEN_PROMPTS]
+        sequences = continuous_engine.generate_continuous(prompt_ids, max_tokens=MAX_NEW_TOKENS)
+        theirs = reference(GOLDEN_PROMPTS, MAX_NEW_TOKENS)
+        for i, (sequence, ref) in enumerate(zip(sequences, theirs, strict=True)):
+            mine = sequence.output_token_ids
+            assert mine == ref, (
+                f"prompt {i} ({GOLDEN_PROMPTS[i]!r}) diverged on "
+                f"{continuous_engine.config.attn_backend}/"
+                f"{continuous_engine.config.paged_attention_kernel}"
+                f"{'+graphs' if continuous_engine.config.enable_cuda_graphs else ''}.\n"
+                f"  ours: {mine}\n  ref : {ref}"
+            )
+        continuous_engine.scheduler.free_finished()
+        continuous_engine.block_manager.check_invariants()
+
+    def test_a_request_joining_mid_flight_matches_running_alone(self, continuous_engine, tokenizer):
+        """Batch size changes every few steps: graph buckets switch, prefills run eagerly."""
+        engine = continuous_engine
+        alone = engine.generate_continuous([tokenizer(GOLDEN_PROMPTS[1]).input_ids], max_tokens=16)[
+            0
+        ].output_token_ids
+        engine.start()
+        engine.add_request(tokenizer(GOLDEN_PROMPTS[0]).input_ids, max_tokens=40)
+        engine.add_request(tokenizer(GOLDEN_PROMPTS[2]).input_ids, max_tokens=8)
+        for _ in range(5):
+            engine.step()
+        late = engine.add_request(tokenizer(GOLDEN_PROMPTS[1]).input_ids, max_tokens=16)
+        while engine.scheduler.num_unfinished:
+            engine.step()
+        assert late.output_token_ids == alone
+
+    def test_an_oversized_request_is_refused_alone(self, continuous_engine, tokenizer):
+        """Refused at add_request; the batch already running is untouched."""
+        engine = continuous_engine
+        engine.start()
+        ok = engine.add_request(tokenizer(GOLDEN_PROMPTS[0]).input_ids, max_tokens=8)
+        with pytest.raises(ValueError, match="exceeds"):
+            engine.add_request(list(range(250)), max_tokens=8)
+        while engine.scheduler.num_unfinished:
+            engine.step()
+        assert len(ok.output_token_ids) > 0
+
+
 class TestPrefixCaching:
     """A prefix cache must be semantically invisible (AGENTS.md §2.2).
 
@@ -529,8 +623,36 @@ class TestPrefixCaching:
         "Who wrote Hamlet?",
     ]
 
+    @pytest.fixture(
+        autouse=True,
+        params=[
+            pytest.param(("gather", "v2", False), id="gather"),
+            pytest.param(
+                ("cuda", "v2", False), id="cuda-v2", marks=[pytest.mark.gpu, pytest.mark.cuda_ext]
+            ),
+            pytest.param(
+                ("cuda", "v2", True),
+                id="cuda-v2-graphs",
+                marks=[pytest.mark.gpu, pytest.mark.cuda_ext],
+            ),
+        ],
+    )
+    def kernel_config(self, request):
+        """Every configuration a prefix-caching benchmark arm runs on.
+
+        The gather oracle alone left the cuda backend's cached path untested,
+        and that is the one benchmarks use: a cache hit means a prefill whose
+        context is KV written by earlier requests through reshape_and_cache,
+        and a decode kernel (eager or graph-replayed) reading blocks it did
+        not write. The A6000 run 2 prefix arm ran on cuda v2 without this.
+        """
+        backend, kernel, graphs = request.param
+        if backend == "cuda":
+            _require_cuda_extension()
+        self.attn_backend, self.kernel, self.graphs = backend, kernel, graphs
+
     def engine(self, model_path, *, enabled, num_blocks=512):
-        return LLMEngine.from_pretrained(
+        engine = LLMEngine.from_pretrained(
             model_path,
             device=TEST_DEVICE,
             dtype=TEST_DTYPE,
@@ -540,10 +662,14 @@ class TestPrefixCaching:
                 block_size=16,
                 num_blocks_override=num_blocks,
             ),
-            attn_backend="gather",
+            attn_backend=self.attn_backend,
             enable_prefix_caching=enabled,
             debug_invariants=True,
+            enable_cuda_graphs=self.graphs,
+            paged_attention_kernel=self.kernel,
         )
+        assert engine.config.attn_backend == self.attn_backend, "the cuda arm became gather"
+        return engine
 
     def staggered(self, engine, prompt_ids, max_tokens=8):
         """Run requests one after another, so earlier blocks are sealed first.

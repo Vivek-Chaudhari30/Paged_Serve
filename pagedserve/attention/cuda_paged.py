@@ -5,9 +5,9 @@ class *is* a ``PagedAttentionBackend`` — and only two things change:
 
 - **Write:** ``reshape_and_cache`` scatters the step's K/V straight into their
   blocks (``csrc/cache_kernels.cu``).
-- **Decode read:** ``paged_attention_v1`` (``csrc/paged_attention.cu``) walks each
-  sequence's block table and never materialises the gathered scratch buffer
-  that makes the oracle slow.
+- **Decode read:** ``paged_attention_v2`` (or ``_v1``, the kernel-level control;
+  ``csrc/paged_attention.cu``) walks each sequence's block table and never
+  materialises the gathered scratch buffer that makes the oracle slow.
 
 Prefill rows still go through the oracle's per-row path. A prefill happens once
 per request, decodes happen on every step, and the roadmap is explicit that
@@ -72,6 +72,7 @@ class CudaPagedAttentionBackend(PagedAttentionBackend):
         device: torch.device,
         dtype: torch.dtype,
         ops: Any | None = None,
+        kernel: str = "v2",
     ) -> None:
         super().__init__(model, cache, num_blocks=num_blocks, device=device, dtype=dtype)
         if ops is None:
@@ -82,7 +83,26 @@ class CudaPagedAttentionBackend(PagedAttentionBackend):
                     f"{extension.unavailable_reason()}"
                 )
         self.ops = ops
+        self.kernel = kernel
+        self._decode_attention = self._resolve_kernel(ops, kernel)
         self.scale = model.head_dim**-0.5
+
+    @staticmethod
+    def _resolve_kernel(ops: Any, kernel: str):
+        """The decode op for ``kernel``, refusing to substitute another one.
+
+        A build from before v2 existed has no ``paged_attention_v2``. Silently
+        running v1 under a ``v2`` label is the classic way a benchmark arm
+        measures something other than what its file says.
+        """
+        name = f"paged_attention_{kernel}"
+        op = getattr(ops, name, None)
+        if op is None:
+            raise RuntimeError(
+                f"the extension has no {name}; rebuild it with "
+                f"`python setup.py build_ext --inplace`"
+            )
+        return op
 
     def forward(
         self,
@@ -130,7 +150,7 @@ class CudaPagedAttentionBackend(PagedAttentionBackend):
         out = torch.empty_like(flat_q)
         if md.decode_rows:
             plan = self._plan(md)
-            out[plan.decode_starts] = self.ops.paged_attention_v1(
+            out[plan.decode_starts] = self._decode_attention(
                 flat_q[plan.decode_starts],
                 k_cache,
                 v_cache,
@@ -152,7 +172,7 @@ class CudaPagedAttentionBackend(PagedAttentionBackend):
         """Every row is one token: write, then one kernel launch. No host work."""
         num_q_heads, head_dim = self.model.num_q_heads, self.model.head_dim
         k_cache, v_cache = self._write(layer_idx, key, value, md.slot_mapping)
-        out = self.ops.paged_attention_v1(
+        out = self._decode_attention(
             query.reshape(-1, num_q_heads, head_dim).contiguous(),
             k_cache,
             v_cache,

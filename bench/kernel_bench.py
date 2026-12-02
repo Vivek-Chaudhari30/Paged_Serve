@@ -171,7 +171,12 @@ def available_impls(device: Any) -> dict[str, Impl]:
     }
     ext = extension.load()
     if ext is not None and device.type == "cuda":
-        impls["cuda"] = ext.paged_attention_v1
+        # v1 under its own name: "cuda" alone was ambiguous once v2 existed.
+        impls["cuda-v1"] = ext.paged_attention_v1
+        if hasattr(ext, "paged_attention_v2"):
+            impls["cuda-v2"] = ext.paged_attention_v2
+        else:
+            logger.warning("extension predates paged_attention_v2; rebuild it to time v2")
     else:
         logger.warning(
             "CUDA kernel not benchmarked: %s",
@@ -232,9 +237,22 @@ def run(
                         iters=iters,
                     )
                     p50 = statistics.median(times)
+                    splits = None
+                    if name == "cuda-v2":
+                        # Which v2 path this point took: 1 is one block per
+                        # (head, sequence), >1 is split-K plus the merge kernel.
+                        from pagedserve import extension
+
+                        ext = extension.load()
+                        splits = int(
+                            ext.paged_attention_v2_num_splits(
+                                batch, num_heads, inputs[3].shape[1], block_size
+                            )
+                        )
                     rows.append(
                         {
                             "impl": name,
+                            "num_splits": splits,
                             "batch_size": batch,
                             "block_size": block_size,
                             "seq_len": seq_len,

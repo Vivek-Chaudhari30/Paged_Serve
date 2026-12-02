@@ -16,6 +16,7 @@ from typing import Any
 import torch
 
 __all__ = [
+    "PAGED_ATTENTION_KERNELS",
     "CacheConfig",
     "EngineConfig",
     "ModelConfig",
@@ -23,6 +24,9 @@ __all__ = [
     "resolve_device",
     "resolve_dtype",
 ]
+
+# Decode kernels the cuda backend can launch (csrc/paged_attention.cu).
+PAGED_ATTENTION_KERNELS = ("v1", "v2")
 
 
 def resolve_device(spec: str | None = None) -> torch.device:
@@ -292,6 +296,11 @@ class EngineConfig:
     # cuda backend on a CUDA device; ignored with a warning otherwise.
     enable_cuda_graphs: bool = False
     cuda_graph_max_batch_size: int = 32
+    # Which decode kernel the cuda backend launches. v1 (one thread block per
+    # head and sequence, one token at a time) stays selectable forever as the
+    # kernel-level control for v2 (split-K, many tokens in flight, 16-byte
+    # loads); the gather backend remains the correctness oracle for both.
+    paged_attention_kernel: str = "v2"
     _device: torch.device = field(default_factory=lambda: resolve_device(None))
     _dtype: torch.dtype | None = None
 
@@ -308,8 +317,14 @@ class EngineConfig:
         debug_invariants: bool = False,
         enable_cuda_graphs: bool = False,
         cuda_graph_max_batch_size: int = 32,
+        paged_attention_kernel: str = "v2",
     ) -> EngineConfig:
         """Resolve device and dtype once, here, and hand them down."""
+        if paged_attention_kernel not in PAGED_ATTENTION_KERNELS:
+            raise ValueError(
+                f"unknown paged_attention_kernel {paged_attention_kernel!r} "
+                f"(available: {PAGED_ATTENTION_KERNELS})"
+            )
         resolved_device = resolve_device(device)
         return cls(
             model=model,
@@ -319,6 +334,7 @@ class EngineConfig:
             debug_invariants=debug_invariants,
             enable_cuda_graphs=enable_cuda_graphs,
             cuda_graph_max_batch_size=cuda_graph_max_batch_size,
+            paged_attention_kernel=paged_attention_kernel,
             _device=resolved_device,
             _dtype=resolve_dtype(dtype, resolved_device),
         )
@@ -344,4 +360,5 @@ class EngineConfig:
             "debug_invariants": self.debug_invariants,
             "enable_cuda_graphs": self.enable_cuda_graphs,
             "cuda_graph_max_batch_size": self.cuda_graph_max_batch_size,
+            "paged_attention_kernel": self.paged_attention_kernel,
         }

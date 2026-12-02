@@ -116,10 +116,21 @@ class DecodeGraphRunner:
     def bucket_for(self, n: int) -> int | None:
         return next((b for b in self.batch_sizes if b >= n), None)
 
-    def can_run(self, scheduled: list[Sequence]) -> bool:
+    def can_run(self, scheduled: list[Sequence], manager: BlockManager) -> bool:
+        """Whether this batch fits a captured graph; anything else runs eagerly.
+
+        Every shape a graph bakes in is checked here, so an unexpected batch
+        costs one eager step instead of an exception that fails the whole
+        batch. A pure decode whose block table outgrew ``max_blocks`` cannot
+        happen while ``add_request`` enforces ``max_seq_len``; checking anyway
+        keeps the graph path from being the place that discovers it can.
+        """
         if not self._graphs or not scheduled or len(scheduled) > self.max_batch_size:
             return False
-        return all(s.num_uncomputed_tokens == 1 for s in scheduled)
+        return all(
+            s.num_uncomputed_tokens == 1 and len(manager.block_table(s.seq_id)) <= self.max_blocks
+            for s in scheduled
+        )
 
     def _metadata(self, bucket: int) -> DecodeMetadata:
         return DecodeMetadata(

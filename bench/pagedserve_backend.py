@@ -31,6 +31,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import statistics
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -41,6 +43,42 @@ logger = logging.getLogger(__name__)
 __all__ = ["PagedServeBackend", "StaticEngineBackend"]
 
 _DONE = object()
+
+
+def _step_summary(
+    seconds: list[float], prefill_tokens: list[int], num_requests: int
+) -> dict[str, Any] | None:
+    """What the engine spent on prefill, measured per step rather than inferred.
+
+    A prefix cache's saving is prefill work not done. TTFT shows it only when
+    that work is large next to the fixed cost of a step, and throughput under
+    open-loop arrivals not at all (it is set by the arrival rate). These are the
+    direct quantities: tokens the engine actually prefilled, and the wall time
+    of the steps that carried them, cache on against cache off.
+    """
+    if not seconds:
+        return None
+    with_prefill = [t for t, n in zip(seconds, prefill_tokens, strict=True) if n > 0]
+    decode_only = [t for t, n in zip(seconds, prefill_tokens, strict=True) if n == 0]
+    total_prefill = sum(prefill_tokens)
+    return {
+        "steps": len(seconds),
+        "prefill_steps": len(with_prefill),
+        "prefill_tokens_computed": total_prefill,
+        "prefill_step_seconds": sum(with_prefill),
+        "prefill_step_p50": statistics.median(with_prefill) if with_prefill else None,
+        "decode_only_step_p50": statistics.median(decode_only) if decode_only else None,
+        # Per request issued, warmup included: the step log covers every request
+        # the engine served, not just the ones the latency summary keeps.
+        "prefill_tokens_per_request": total_prefill / num_requests if num_requests else None,
+        "prefill_step_seconds_per_request": (
+            sum(with_prefill) / num_requests if num_requests else None
+        ),
+        "method": (
+            "wall time around engine.step() on the driver; a step that samples ends "
+            "in the sampled-token host sync, so its time includes its GPU work"
+        ),
+    }
 
 
 def _kv_summary(samples: list[float], method: str) -> dict[str, Any] | None:
@@ -58,15 +96,21 @@ def _kv_summary(samples: list[float], method: str) -> dict[str, Any] | None:
 class PagedServeBackend:
     """An async ``BackendFn`` over ``LLMEngine``."""
 
-    def __init__(self, engine: Any, *, idle_sleep: float = 0.0005) -> None:
+    def __init__(
+        self, engine: Any, *, idle_sleep: float = 0.0005, ignore_eos: bool = False
+    ) -> None:
         """
         Args:
             engine: A started or unstarted ``LLMEngine``.
             idle_sleep: How long the loop naps when the engine has no work.
                 Without it an idle loop spins a core and starves the event loop
                 of the very arrivals it is waiting for.
+            ignore_eos: Generate exactly ``max_tokens`` per request, never
+                stopping on a stop token. Equal work on every arm, whatever
+                each implementation's numerics make it sample.
         """
         self.engine = engine
+        self.ignore_eos = ignore_eos
         self.idle_sleep = idle_sleep
         self._queues: dict[int, asyncio.Queue] = {}
         self._delivered: dict[int, int] = {}
@@ -75,26 +119,43 @@ class PagedServeBackend:
         self.steps = 0
         self.batch_sizes: list[int] = []
         self._kv_samples: list[float] = []
+        self._step_seconds: list[float] = []
+        self._step_prefill_tokens: list[int] = []
+        self._num_requests = 0
+
+    def step_stats(self) -> dict[str, Any] | None:
+        """Prefill tokens computed and prefill-step time; see ``_step_summary``."""
+        return _step_summary(self._step_seconds, self._step_prefill_tokens, self._num_requests)
 
     def kv_stats(self) -> dict[str, Any] | None:
-        """Live KV tokens over the token slots of the blocks held, per step.
+        """Live KV slots over the slots of the blocks held, per step.
 
         This is the bookkeeping ratio the paged allocator exists to raise, taken
-        from the block manager after each step rather than estimated. With
-        prefix caching on, shared blocks count once and their tokens once per
-        sequence, so the ratio can read high; compare it across cache-off runs.
+        from the block manager after each step rather than estimated. Each
+        physical slot counts once, so a prefix shared by many requests is live
+        once, and a cached block nobody references is neither held nor live.
+
+        The method string changed with that fix. Files carrying the old one,
+        ``live_tokens / (used_blocks * block_size)``, are wrong whenever the
+        prefix cache was on: reclaimable blocks inflated the denominator and
+        shared tokens the numerator.
         """
-        return _kv_summary(self._kv_samples, "live_tokens / (used_blocks * block_size)")
+        return _kv_summary(self._kv_samples, "held_slot_utilization (each slot once)")
 
     def _sample_kv(self) -> None:
         # O(running sequences) of integer adds after a step that already cost a
         # full forward pass; it runs on the event loop, not inside step().
+        # scheduler.running still holds sequences that finished this step: they
+        # keep their blocks until the next schedule() retires them, so they are
+        # holders and must be counted.
         manager = self.engine.block_manager
-        used = manager.num_used_blocks if manager is not None else 0
-        if used <= 0:
+        if manager is None:
             return
-        live = sum(s.num_computed_tokens for s in self.engine.scheduler.running)
-        self._kv_samples.append(min(1.0, live / (used * manager.block_size)))
+        util = manager.held_slot_utilization(
+            {s.seq_id: s.num_computed_tokens for s in self.engine.scheduler.running}
+        )
+        if util is not None:
+            self._kv_samples.append(util)
 
     async def __call__(self, request: PromptRequest) -> AsyncIterator[str]:
         if request.prompt_token_ids is None:
@@ -105,9 +166,15 @@ class PagedServeBackend:
             )
         self._ensure_started()
         queue: asyncio.Queue = asyncio.Queue()
-        sequence = self.engine.add_request(list(request.prompt_token_ids), request.max_tokens)
+        sequence = self.engine.add_request(
+            list(request.prompt_token_ids),
+            request.max_tokens,
+            # None is the checkpoint's EOS set; () is no stop token at all.
+            stop_token_ids=() if self.ignore_eos else None,
+        )
         self._queues[sequence.seq_id] = queue
         self._delivered[sequence.seq_id] = 0
+        self._num_requests += 1
 
         try:
             while True:
@@ -142,7 +209,9 @@ class PagedServeBackend:
                 await asyncio.sleep(self.idle_sleep)
                 continue
             try:
+                started = time.perf_counter()
                 output = await asyncio.to_thread(self.engine.step)
+                elapsed = time.perf_counter() - started
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - delivered to callers as data
@@ -152,6 +221,12 @@ class PagedServeBackend:
 
             self.steps += 1
             self.batch_sizes.append(output.batch_size)
+            # Two clock reads and two appends per step, on the driver rather
+            # than inside step(). A decode row is one batched token, so the rest
+            # is prefill -- and for a cache hit only the uncached suffix, since
+            # allocation marks the reused tokens computed.
+            self._step_seconds.append(elapsed)
+            self._step_prefill_tokens.append(output.num_batched_tokens - len(output.decodes))
             self._sample_kv()
             self._deliver(output.scheduled)
             self._close_finished(output.scheduled)
@@ -205,8 +280,27 @@ class StaticEngineBackend:
     this backend reports.
     """
 
-    def __init__(self, engine: Any, *, max_batch_size: int, batch_timeout: float = 0.05):
+    def __init__(
+        self,
+        engine: Any,
+        *,
+        max_batch_size: int,
+        batch_timeout: float = 0.05,
+        ignore_eos: bool = False,
+    ):
+        max_num_seqs = getattr(getattr(engine, "config", None), "cache", None)
+        max_num_seqs = getattr(max_num_seqs, "max_num_seqs", None)
+        if isinstance(max_num_seqs, int) and max_batch_size > max_num_seqs:
+            # generate() refuses a batch over the engine's cap, so every batch
+            # of this run would fail and the result file would record nothing
+            # but failures: what the A6000 run 2 did at concurrency 64. A
+            # misconfigured arm should stop here, before it writes a file.
+            raise ValueError(
+                f"static batches of {max_batch_size} exceed the engine's "
+                f"max_num_seqs ({max_num_seqs}); raise --max-num-seqs"
+            )
         self.engine = engine
+        self.ignore_eos = ignore_eos
         self.max_batch_size = max_batch_size
         self.batch_timeout = batch_timeout
         self._incoming: asyncio.Queue = asyncio.Queue()
@@ -227,6 +321,9 @@ class StaticEngineBackend:
     async def __call__(self, request: PromptRequest) -> AsyncIterator[str]:
         if request.prompt_token_ids is None:
             raise ValueError("the static engine backend needs pre-tokenized prompts")
+        # Refused here, alone. Inside the batch, generate() would reject the
+        # whole batch for one oversized member and fail every request in it.
+        self.engine.check_fits(len(request.prompt_token_ids), request.max_tokens)
         self._ensure_started()
         queue: asyncio.Queue = asyncio.Queue()
         await self._incoming.put((request, queue))
@@ -282,6 +379,7 @@ class StaticEngineBackend:
                 self.engine.generate,
                 [list(r.prompt_token_ids) for r in requests],
                 max(r.max_tokens for r in requests),
+                eos_token_ids=() if self.ignore_eos else None,
                 on_step=on_step,
             )
         except asyncio.CancelledError:
