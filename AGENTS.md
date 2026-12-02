@@ -313,12 +313,15 @@ one new result set, and commit `results/`.
 | 8 Ablations | tooling complete; shakedown (2026-11-27) **void**; run 2 (2026-11-28) complete, audited, and its measurement bugs fixed on the Mac (see below). Not yet re-run |
 | 9 Writeup | `docs/design.md`, `docs/vllm-gap.md`, `docs/design-qa.md` written; results await a sweep |
 
-No result in `results/` is quotable yet. Phases 0, 2, 3, 5 and 6 each hang on exactly one
-unchecked box, and it is the same box: a clean GPU sweep. One successful GPU session closes all five.
+Run 2 is committed and the README quotes it, by the owner's decision (2026-12-02), as
+**A6000 development numbers**: every quoted figure names the hardware, says clocks were
+unpinned, and sits next to the caveats in `docs/a6000-run2-problems.md` (c=64 capped at 32
+sequences, the HF stop-set mismatch). Do not quote a c=64 point or an HF-vs-engine ratio from
+it without those caveats. The pinned A100 sweep (§4) remains the target for published numbers.
 
 ### A6000 run 2 (2026-11-28) and what it changed
 
-Raw files in `results/20261128T204146Z-local/` (uncommitted; commit `46049bc`, a clean tree,
+Raw files in `results/20261128T204146Z-local/` (committed; commit `46049bc`, a clean tree,
 `clocks_pinned=false`). The full audit is `docs/a6000-run2-problems.md`. Fixed on the Mac, with
 CPU tests, **not yet re-verified on a GPU**:
 

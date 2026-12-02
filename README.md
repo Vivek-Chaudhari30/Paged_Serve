@@ -1,10 +1,26 @@
-# PagedServe
+<div align="center">
+
+<img src="docs/img/hero.svg" alt="PagedServe: an LLM inference server rebuilt from scratch" width="100%"/>
 
 [![CI](https://github.com/Vivek-Chaudhari30/Paged_Serve/actions/workflows/ci.yml/badge.svg)](https://github.com/Vivek-Chaudhari30/Paged_Serve/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.2%2B-ee4c2c)
 ![CUDA](https://img.shields.io/badge/CUDA-custom%20kernels-76b900)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+[![A6000 sweep](https://img.shields.io/badge/RTX%20A6000%20sweep-325%20result%20files-3fb950?style=for-the-badge)](results/20261128T204146Z-local/)
+[![Golden](https://img.shields.io/badge/golden%20on%20cuda-703%20passed-3fb950?style=for-the-badge)](#what-has-been-verified)
+[![vs vLLM](https://img.shields.io/badge/vs%20vLLM%20over%20HTTP-2.8%C3%97%20behind-d29922?style=for-the-badge)](#pagedserve-vs-vllm-over-http)
+
+**[Results](#gpu-results-rtx-a6000-2026-11-28)** ·
+**[How paging works](#how-paging-works)** ·
+**[Architecture](#architecture)** ·
+**[Run it](#quickstart)** ·
+**[Docs](#documentation)**
+
+</div>
+
+---
 
 **A from-scratch LLM inference server built around paged KV-cache memory management.**
 
@@ -21,7 +37,7 @@ imports none of them:
   with an online softmax, plus scatter, copy and swap kernels, bound to Python via pybind11.
   v1 is the kept control (one block per head and sequence, one token at a time). v2 is the
   default: split-K over 512-token partitions, vectorized loads, and a merge of the partial
-  softmaxes. Shapes that v2 does not cover fall back to v1.
+  softmaxes.
 - **Chunked prefill and CUDA graphs.** Long prompts are split into chunks so they don't stall
   decodes, and pure-decode batches replay from bucketed CUDA graphs.
 - **OpenAI-compatible HTTP API.** `/v1/completions` and `/v1/chat/completions` over FastAPI,
@@ -33,30 +49,196 @@ The model forward pass (RMSNorm, RoPE, GQA, SwiGLU) is hand-written too. Hugging
 
 ---
 
+## GPU results: RTX A6000, 2026-11-28
+
+One full sweep on a single **NVIDIA RTX A6000** (sm_86, driver 555.42, CUDA 12.6, torch
+2.14.1), serving **Qwen2.5-0.5B-Instruct** in bfloat16 on **ShareGPT v3** prompts. 325 result
+files, every section ran to the end, nothing crashed. The run was on commit `46049bc` with a
+clean tree. Before any benchmark ran, the correctness gate passed on the GPU
+(`pytest -m gpu`: 97 passed; the golden gate on `cuda`: 703 passed).
+
+Every number below is the **median of 3 runs** (224 measured requests each, 32 warm-up
+requests discarded, `max_tokens=128`, closed loop), computed from the raw JSON committed in
+[`results/20261128T204146Z-local/`](results/20261128T204146Z-local/). Every chart is generated
+from those files by [`bench/plot.py`](bench/plot.py); the shaded band is the min–max of the 3
+runs.
+
+> **Read these as development numbers, with three caveats.** GPU clocks were not pinned
+> (median run-to-run spread 4.6%). Every engine arm was capped at 32 sequences, so the
+> 64-concurrency points are not like for like. The HF baseline stopped on a smaller EOS set
+> than the engine. All three are fixed in the code and listed in
+> [the run-2 audit](docs/a6000-run2-problems.md); the pinned A100 re-run comes next.
+
+### What each layer bought
+
+**At 32 concurrent requests:**
+
+| Configuration | Output tok/s | TTFT p50 | Time per token p50 |
+|---|---:|---:|---:|
+| HuggingFace, one request at a time (c=1) | 84 | 14 ms | 11.6 ms |
+| HuggingFace, static batching | 1,735 | 643 ms | 13.7 ms |
+| PagedServe, contiguous KV + static batching | 1,243 | 636 ms | 21.6 ms |
+| PagedServe, paged KV + static batching | 1,191 | 635 ms | 22.7 ms |
+| PagedServe, paged KV + **continuous batching** (v2 kernel) | 2,542 | 127 ms | 11.5 ms |
+| PagedServe, + **CUDA graphs** | **4,140** | 127 ms | 6.8 ms |
+
+- **Continuous batching is where paging pays off.** Paging on its own adds no throughput
+  (1,243 vs 1,191 tok/s). That matches the design: paging saves memory, and the scheduler turns
+  the saved memory into throughput. With continuous batching on top, throughput goes up 2.1×
+  and median TTFT drops 5× (635 → 127 ms).
+- **CUDA graphs remove the fixed per-step cost.** Graphs make the engine 1.6× faster at 32
+  requests and 3.0× faster at 1 request, where time per token drops from 11.0 ms to 3.6 ms.
+- **The full stack runs 2.4× faster than HuggingFace static batching** at 32 requests (4,140
+  vs 1,735 tok/s).
+
+<div align="center">
+<img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/throughput_vs_concurrency.png" alt="Output throughput vs concurrency for the HF baselines and the three PagedServe arms" width="80%"/>
+</div>
+
+The static arms stop at 32 because the run capped every engine at 32 sequences, so a static
+batch of 64 was refused. The fix is in the code.
+
+### The attention read path: gather → CUDA v1 → CUDA v2 → graphs
+
+The engine and the scheduler are the same in every arm; only the attention read path changes.
+
+| Read path | tok/s @ c=1 | tok/s @ c=32 | Time per token p50 @ c=32 |
+|---|---:|---:|---:|
+| `gather` (Python, the correctness oracle) | 74 | 1,394 | 22.2 ms |
+| CUDA kernel v1 (the kept control) | 81 | 987 | 32.6 ms |
+| CUDA kernel v2 (split-K, the default) | 90 | 2,542 | 11.6 ms |
+| CUDA kernel v2 + CUDA graphs | **267** | **4,140** | 6.8 ms |
+
+<div align="center">
+<img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/kernel_throughput_vs_concurrency.png" alt="Throughput vs concurrency for the gather path, CUDA v1, CUDA v2 and CUDA v2 with graphs" width="80%"/>
+</div>
+
+At 32 requests, v2 + graphs runs 3.0× faster than `gather` and 4.2× faster than v1. v1 walks
+the context one token at a time per thread block, so it loses even to the Python path at
+32 requests. That's why v2 replaced it as the default.
+
+**Kernel microbenchmark** (decode attention alone, context 4,096, block size 16). Every
+implementation matches the reference output.
+
+| Batch | v1 | v2 | v2 speedup | v2 effective KV bandwidth |
+|---:|---:|---:|---:|---:|
+| 1 | 2,712 µs | 31.7 µs | 86× | 66 GB/s |
+| 8 | 3,346 µs | 57.3 µs | 58× | 293 GB/s |
+| 32 | 3,421 µs | 301 µs | 11× | 223 GB/s |
+
+<div align="center">
+<img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_kernel_microbench/kernel_microbench_b32_bs16.png" alt="Decode attention microbenchmark at batch 32: latency and effective bandwidth vs context length" width="90%"/>
+</div>
+
+At batch 32, v2 reaches only 223 GB/s of the A6000's 768 GB/s. It reads each KV head once per
+query head, and Qwen has 7 query heads per KV head. Sharing the KV read across a GQA group is
+the next kernel step.
+
+### PagedServe vs vLLM over HTTP
+
+Both servers ran on the same GPU, behind the same OpenAI-compatible client, with the same
+prompts and the same 32-sequence cap. vLLM 0.32.0 ran in its own venv. PagedServe ran with
+the v2 kernel and CUDA graphs.
+
+| Concurrency | PagedServe tok/s | vLLM tok/s | PagedServe time/token | vLLM time/token |
+|---:|---:|---:|---:|---:|
+| 1 | 236 | 434 | 4.05 ms | 2.22 ms |
+| 8 | 1,213 | 2,710 | 6.21 ms | 2.74 ms |
+| 32 | 2,725 | 7,666 | 10.27 ms | 3.39 ms |
+
+<div align="center">
+<img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/http_throughput_vs_concurrency.png" alt="PagedServe vs vLLM over HTTP, throughput vs concurrency" width="80%"/>
+</div>
+
+**PagedServe is still 2.8× behind vLLM at 32 requests** and 1.8× behind at 1. The v2 kernel
+and CUDA graphs closed most of the gap the voided 2026-11-27 shakedown showed.
+[docs/vllm-gap.md](docs/vllm-gap.md) covers where the rest of the gap comes from.
+
+### More from the same run
+
+<table>
+<tr>
+<td><img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/ttft_vs_concurrency.png" alt="TTFT vs concurrency"/></td>
+<td><img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/http_ttft_vs_concurrency.png" alt="TTFT over HTTP vs concurrency"/></td>
+</tr>
+<tr>
+<td><img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/block_size_sweep.png" alt="Block size sweep"/></td>
+<td><img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/chunked_prefill.png" alt="Chunked prefill ablation"/></td>
+</tr>
+<tr>
+<td><img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_synthetic-1024w/preemption_policies.png" alt="Recompute vs swap preemption"/></td>
+<td><img src="docs/charts-a6000-run2/NVIDIA_RTX_A6000_Qwen_Qwen2.5-0.5B-Instruct_data_sharegpt_v3.json/kernel_itl_vs_concurrency.png" alt="Inter-token latency by attention read path"/></td>
+</tr>
+</table>
+
+### What this run could not show, and what changed because of it
+
+The full audit is in [`docs/a6000-run2-problems.md`](docs/a6000-run2-problems.md). Every item is
+root-caused and fixed in code with CPU tests (626 passing). None of the fixes has run on a GPU
+yet.
+
+1. **The 64-concurrency points.** The job never passed `--max-num-seqs`, so every engine arm
+   ran under a cap of 32. The static arms refused every c=64 batch, and the continuous arms ran
+   32 sequences with the rest queued. The HF baseline, which has no cap, really batched 64.
+   Now one `MAX_NUM_SEQS`, defaulting to the largest concurrency, reaches every arm and server.
+2. **Identical stop rules.** The HF baseline stopped on `<|im_end|>` alone, while the engine
+   and vLLM stop on the checkpoint's `generation_config.json` set. No HF request in this run
+   ended early. The baseline now uses the checkpoint's set, and `--ignore-eos` can fix every
+   request at `max_tokens`.
+3. **A prefix-caching speedup.** The cache hit 96.9% of lookups at shared fraction 0.9 and
+   skipped 106k prompt tokens. TTFT stayed flat anyway: under 4 req/s Poisson arrivals,
+   throughput is set by the arrival rate, and a 471-token prefill costs less than an eager
+   step. The experiment now uses a 1,413-token prefix and records the prefill work it saves.
+4. **KV utilization with the prefix cache on.** Reclaimable cached blocks counted as used. The
+   allocator is fixed, and the KV chart excludes cache-on runs.
+5. **21 HTTP requests whose first token was EOS** (7 PagedServe, 14 vLLM, out of 5,376 each)
+   were counted as failures. They now count as completions.
+6. **Pinned clocks.** The lab machine doesn't allow pinning. Every file records
+   `clocks_pinned: false`.
+
+The earlier shakedown (2026-11-27) was audited and voided: the arms did not see the same
+prompts, CUDA-graph runs failed mid-run, and every system arm ran on the v1 kernel. Nothing
+from it is reported or committed.
+
+---
+
+## How paging works
+
+<div align="center">
+<img src="docs/img/paged-kv-demo.svg" alt="Animation: three requests grow block by block, one finishes, and a new request reuses its memory" width="100%"/>
+</div>
+
+Each request keeps a **block table** that maps its logical blocks to physical ones. Blocks need
+not be contiguous, so memory is never reserved up front, and a finished request hands its
+blocks straight back to the pool. Measured on this repo's own KV accounting:
+
+<div align="center">
+<img src="docs/img/utilization.svg" alt="Bar chart: allocated KV memory that is actually used, contiguous versus paged" width="100%"/>
+</div>
+
+---
+
 ## Status
 
-> **No throughput or latency number in this repository is quotable.** Paging, continuous
-> batching and prefix caching match a HuggingFace reference on a GPU. The default decode
-> kernel (v2) has not run on a GPU, and the one sweep that did run — an RTX A6000 shakedown
-> on 2026-11-27 — was audited void. A number lands here only after a clean sweep commits its
-> raw JSON under `results/`. See [Results](#results).
+<div align="center">
+<img src="docs/img/phases.svg" alt="Phase-by-phase build status" width="100%"/>
+</div>
 
 | Phase | What it adds | State |
 |---|---|---|
-| 0 | Benchmark harness: load generator, metrics, HF baselines | ✅ complete |
+| 0 | Benchmark harness: load generator, metrics, HF baselines | ✅ complete; ran the whole A6000 sweep |
 | 1 | Hand-written Llama-family model, contiguous KV cache, golden test | ✅ complete |
 | 2 | Paged KV cache, block manager, gather attention backend | ✅ complete |
-| 3 | Continuous batching scheduler, recompute and swap preemption | ✅ complete |
-| 4 | Custom CUDA paged attention and cache kernels (`cuda` backend) | 🟡 v1 compiled and matched the reference on an RTX A6000. v2 (split-K, default) is written; its merge math is CPU-tested; the kernel has not run on a GPU |
-| 5 | Block-aligned prefix caching with LRU eviction | ✅ complete |
-| 6 | OpenAI-compatible server, streaming, full sampling | ✅ complete |
-| 7 | Chunked prefill, CUDA graphs, async detokenization | 🟡 chunked prefill golden-verified on CPU. CUDA graphs ran in the A6000 shakedown, crashed, and the crash is fixed in tree; not re-run on a GPU |
-| 8 | Ablation flags, sweep driver, chart generation | 🟡 tooling complete. One A6000 shakedown sweep (2026-11-27) was audited and voided. No quotable results |
-| 9 | Design doc, vLLM gap analysis, design Q&A | 🟡 written; results sections wait on a clean sweep |
+| 3 | Continuous batching scheduler, recompute and swap preemption | ✅ complete; 2.1× throughput over static batching on the A6000 |
+| 4 | Custom CUDA paged attention and cache kernels (`cuda` backend) | ✅ v1 and v2 pass the golden gate on an RTX A6000; v2 is 11–86× faster than v1 in the microbenchmark |
+| 5 | Block-aligned prefix caching with LRU eviction | ✅ complete; 97% hit rate on the A6000. 🟡 the TTFT effect needs the redesigned experiment |
+| 6 | OpenAI-compatible server, streaming, full sampling | ✅ complete; benchmarked against vLLM 0.32.0 |
+| 7 | Chunked prefill, CUDA graphs, async detokenization | ✅ golden-verified on the A6000; graphs give 1.6–3.0× |
+| 8 | Ablation flags, sweep driver, chart generation | ✅ full A6000 sweep committed. 🟡 audit fixes await a GPU re-run |
+| 9 | Design doc, vLLM gap analysis, design Q&A | 🟡 written; results sections being updated |
 
-Phases 0–3, 5 and 6 are verified on a CPU and on a Tesla T4. The open item is a clean GPU
-session: rebuild the extension, pass the golden gate on the `cuda` backend (v1, v2, and v2
-with CUDA graphs), then run the sweep and commit `results/`.
+**Next:** re-verify the fixes on a GPU, re-run the sections they change (c=64, the HF
+baselines, prefix caching), then take the published sweep on a pinned Explorer A100.
 
 ---
 
@@ -78,6 +260,23 @@ flowchart TD
     AG --> KV[(Paged KV cache<br/>layers × 2 × blocks × block_size × heads × dim)]
     AK --> KV
     E --> G[CUDA graphs<br/>bucketed decode replay]
+```
+
+```mermaid
+sequenceDiagram
+    participant R as Request
+    participant Q as Scheduler
+    participant B as Block manager
+    participant G as GPU
+    R->>Q: prompt arrives
+    Q->>B: allocate blocks (reuse any cached prefix)
+    loop every step
+        Q->>G: one batched forward over all running requests
+        G-->>Q: next token per request
+        Q->>B: append a block only when one fills
+    end
+    Q->>B: finished, return blocks to the pool
+    Note over Q,B: out of memory, so preempt a request<br/>(recompute or swap to host) and resume later
 ```
 
 Each optimization sits behind a flag, and the slower path it replaced is kept as the
@@ -171,7 +370,7 @@ python -m bench.sweep arms --model Qwen/Qwen2.5-0.5B-Instruct \
     --dataset data/sharegpt.json --out results/arms
 
 # Regenerate every chart from committed raw results
-scripts/make_charts.sh results docs/charts
+scripts/make_charts.sh results/20261128T204146Z-local docs/charts-a6000-run2
 ```
 
 | Sweep | Compares |
@@ -184,73 +383,48 @@ scripts/make_charts.sh results docs/charts
 | `chunked-prefill` | chunked prefill off, then on, across token budgets |
 | `http` | this server and `vllm serve`, measured by the same OpenAI client |
 
-The protocol is strict: one machine per result set with the GPU, driver, CUDA and torch
-versions recorded; warm-up runs discarded; at least three runs with the median and spread
-reported; P50/P95/P99 for every latency metric; Poisson arrivals for headline numbers; and
-every chart regenerated from `results/`, never drawn by hand. Supporting scripts:
+The protocol is strict: one machine per result set, with the GPU, driver, CUDA and torch
+versions recorded; warm-up runs discarded; at least three runs, with the median and spread
+reported; P50/P95/P99 for every latency metric; and every chart regenerated from `results/`,
+never drawn by hand. Supporting scripts:
 [`scripts/aws_bench.sh`](scripts/aws_bench.sh) (EC2 launch, sweep and teardown; see the
 [runbook](docs/aws-runbook.md)), [`scripts/explorer_job.sbatch`](scripts/explorer_job.sbatch)
 (SLURM, A100, or plain `bash` on a lab GPU box; see the
 [lab runbook](docs/lab-runbook.md)) and [`scripts/kaggle_bootstrap.sh`](scripts/kaggle_bootstrap.sh) (notebook GPUs).
 
+This repository has one rule that comes before all the others: **no number goes in without a
+measurement behind it.** Every figure in this README traces back to a raw result JSON
+committed under `results/`. No estimates, no figures from the literature, no placeholders. The
+rule is written down in [AGENTS.md §2.1](AGENTS.md).
+
 ---
-
-## Results
-
-`TODO(bench)`: **no quotable performance number exists.**
-
-An RTX A6000 shakedown on 2026-11-27 did write raw JSON. It was audited and voided: the arms
-did not see the same prompts, CUDA-graph runs failed in flight, and every system arm ran on
-the v1 kernel. Those files are not committed, and nothing from them is reported here. The
-bugs that voided the run are fixed in tree and have not been re-checked on a GPU.
-
-Every number that ends up here will trace back to a raw result JSON committed under `results/`,
-produced by a script in `bench/`, on hardware named next to it. This repository has one rule
-that comes before all the others: **no number goes in without a measurement behind it.** No
-estimates, no figures from the literature, no illustrative placeholders, and no figure from a
-run that failed its own audit. That rule is written down in [AGENTS.md §2.1](AGENTS.md).
 
 ## What has been verified
 
-None of what follows measures performance. These are correctness results and allocation
-bookkeeping, which is why they are kept apart from Results.
+These are correctness results, separate from the timings above.
 
-**Correctness on a Tesla T4 (sm_75, float16 and float32):**
+**On an RTX A6000 (2026-11-28, sm_86, float16):**
 
-- **Golden gate:** greedy decoding matches a HuggingFace reference token for token, 44/44
-  cases, on both the `contiguous` and `gather` backends, in both dtypes, with prefix caching on
-  and off. A prefix-cache hit shortens the prefill, so the SDPA shape, kernel and reduction
-  order all change, and the output is still identical.
+- The CUDA extension built with both decode kernels, v1 and v2.
+- `pytest -m gpu`: 97 passed. It covers v1 and v2 against the reference, v2's split and
+  unsplit paths, its fallbacks, and a CUDA-graph replay.
+- The golden gate on the `cuda` backend: 703 passed, 1 skipped. That includes continuous
+  batching on cuda v1, cuda v2 and cuda v2 with CUDA graphs, each checked token for token
+  against HuggingFace.
+- No CUDA-graph run in the sweep failed a request.
+
+**On a Tesla T4 (sm_75, float16 and float32):**
+
+<div align="center">
+<img src="docs/img/verification.svg" alt="Checklist of passing GPU verification runs on a Tesla T4" width="100%"/>
+</div>
+
+- **Golden gate:** greedy decoding matches a HuggingFace reference token for token on both the
+  `contiguous` and `gather` backends, in both dtypes, with prefix caching on and off.
 - The paged and contiguous backends produce **bit-identical logits**.
 - Forced preemption doesn't change the output under either the recompute or the swap policy.
-- Every configuration is deterministic across repeated runs.
-- The CUDA extension build canary passes 13/13, including a loader test in a fresh subprocess.
-
-A shared, unpinnable T4 can't produce a timing worth reporting, so none of the above was timed.
-
-**Kernel check on an RTX A6000 (shakedown, 2026-11-27).** Correctness only; the sweep from
-the same session is void, so this says nothing about speed:
-
-- The v1 decode kernel compiled and matched the PyTorch reference.
-- v2 has not been launched on a GPU. Its merge math is tested on CPU through
-  `paged_reference.paged_attention_v2`.
-- CUDA graphs crashed in that session when a prompt longer than `max_seq_len` was admitted.
-  Admission now refuses a request that cannot fit, and a graph runner that cannot hold a
-  batch falls back to the eager path. Neither fix has been re-run on a GPU.
-
-**KV allocation bookkeeping** (4 prompts, `block_size=16`, CPU/fp32). This is allocated-vs-live
-accounting, so it doesn't depend on the device, but it depends entirely on `max_seq_len` and
-the workload:
-
-| generated tokens | contiguous | paged |
-|---|---|---|
-| 16 | 2.1% | 68.0% |
-| 48 | 5.1% | 80.9% |
-| 96 | 8.6% | 87.8% |
-| 256 | — | 94.4% |
-
-Paged utilization rises with length because the only waste is in the last block, at most
-`block_size - 1` slots, rather than everything up to `max_seq_len`.
+- Raw logs: [`results/verification/kaggle-t4-2026-10-14/`](results/verification/kaggle-t4-2026-10-14/).
+  A shared T4 can't be pinned, so none of it was timed.
 
 ---
 
@@ -269,11 +443,8 @@ online-softmax structure.
 
 The golden test is the commit gate, and it is never loosened to make it pass. It skips (and
 says so loudly) when the reference model isn't cached locally, so fetch it first with
-`hf download Qwen/Qwen2.5-0.5B-Instruct`. The gate depends on the device it runs on, so
-`pytest -m gpu` is **not** the GPU suite: that marker selects only the tests that cannot
-run without CUDA, and the golden gate is not among them. The command below is the GPU
-suite. It also checks continuous batching on cuda v1, cuda v2, and cuda v2 with CUDA
-graphs, each token-for-token against HuggingFace. That run has not happened yet:
+`hf download Qwen/Qwen2.5-0.5B-Instruct`. `pytest -m gpu` is **not** the GPU suite: that marker
+selects only the tests that cannot run without CUDA. The GPU suite is:
 
 ```bash
 PAGEDSERVE_TEST_DEVICE=cuda PAGEDSERVE_TEST_DTYPE=float16 pytest
@@ -302,9 +473,10 @@ pagedserve/
 csrc/                    paged_attention.cu, cache_kernels.cu, trivial.cu (build canary), bindings.cpp
 bench/                   loadgen.py, metrics.py, baseline_hf.py, pagedserve_backend.py,
                          http_backend.py, kernel_bench.py, sweep.py, plot.py
+results/                 raw benchmark JSON: the evidence for every number above
 scripts/                 AWS / SLURM / Kaggle runners, GPU smoke + diagnostics, chart regeneration
 tests/                   unit tests per module + test_golden.py (the commit gate)
-docs/                    design, explainer, vLLM gap analysis, design Q&A, AWS runbook
+docs/                    design, explainer, vLLM gap analysis, design Q&A, runbooks, charts
 ```
 
 ---
@@ -324,6 +496,7 @@ management, and those address different bottlenecks.
 | [docs/design.md](docs/design.md) | Request lifecycle, block manager, scheduler, kernels, CUDA graphs |
 | [docs/vllm-gap.md](docs/vllm-gap.md) | A code-level comparison with vLLM and where the gaps should show up |
 | [docs/design-qa.md](docs/design-qa.md) | Short answers to "why paging?", "why block size 16?", "why chunked prefill?" |
+| [docs/a6000-run2-problems.md](docs/a6000-run2-problems.md) | The A6000 run-2 audit: every problem found, its root cause and its fix |
 | [docs/aws-runbook.md](docs/aws-runbook.md) | Running the sweep on EC2 from zero, including teardown discipline |
 | [docs/lab-runbook.md](docs/lab-runbook.md) | Running the sweep on a shared SSH GPU machine with no scheduler |
 | [AGENTS.md](AGENTS.md) | Rules for contributors and coding agents: the no-fabricated-numbers rule, the golden gate, hot-loop discipline |
